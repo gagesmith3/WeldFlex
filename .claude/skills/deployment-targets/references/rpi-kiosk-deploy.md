@@ -299,6 +299,86 @@ Also omits `WELDFLEX_PROGRAM_PATH`/`WELDFLEX_STUDS_DATA_PATH`/`WELDFLEX_FTP_USER
 `WELDFLEX_FTP_PASS` — those fall back to `app.py`'s defaults (SKILL.md gotchas
 #5–6).
 
+## Boot splash (not implemented)
+
+The owner asked for a custom boot image on 2026-10-05, and the options below
+were researched that day, then **parked to revisit**. No code exists for any of
+them. Everything measured here was read from the HMI on 2026-10-05; recheck the
+kernel findings if EDATEC ships a new BSP.
+
+**What the panel shows today**, timed from kernel start (`systemd-analyze`:
+4.5 s kernel + 9.3 s userspace):
+
+| Time | On the glass | Why |
+|---|---|---|
+| 0–6.2 s | Black | The panel's driver (`drm_rp1_dsi` + the `ili9881c` panel) is a module loaded from the root filesystem; the initramfs holds no display modules. Nothing can draw before this, whichever option is picked. |
+| 6.2–14.6 s | Kernel and systemd text, then the getty autologin and Debian MOTD, **sideways** | `cmdline.txt` has `console=tty1` and none of `quiet`/`splash`/`logo.nologo`. The console draws in the panel's native 800×1280 portrait; only the Wayland session rotates to landscape. |
+| 12.5 s | (still text) | The session script starts and polls the backend. |
+| 14.6 s → ~16 s | Black, then the operator page | cage starts, then Chromium paints. |
+
+**Constraints on every option.**
+
+- The kernel is EDATEC's held 6.6.31 (`hmi-ssh` pitfall 10). It has **no
+  `fullscreen_logo` support**: the string is absent from the decompressed
+  `kernel_2712.img`. The stock 6.12.109 kernel installed beside it has it, but
+  the panel needs EDATEC's.
+- Rotation exists only in the Wayland session (`wlr-randr --transform 90`, plus
+  the touch udev matrix). Anything drawn before cage is native portrait, so a
+  splash image must be **pre-rotated**. Don't set a panel orientation on the
+  kernel command line (`video=DSI-2:panel_orientation=…`) to avoid that: it may
+  also change what wlroots does, double-rotating the kiosk and breaking the
+  touch matrix.
+- `auto_initramfs=1` and `update_initramfs=yes`, so installing Plymouth rebuilds
+  `/boot/firmware/initramfs_2712` for the held kernel (the `z50-raspi-firmware`
+  hook copies it there).
+- It boots from the SD card (`mmcblk0`). A boot that fails hard means pulling
+  the card.
+
+| Option | What shows | Cost and risk |
+|---|---|---|
+| **A. Quiet boot** | Black from power-on until the app | `cmdline.txt`: `console=tty1` → `console=tty3`, add `quiet loglevel=3 logo.nologo vt.global_cursor_default=0 systemd.show_status=false`. `touch ~/.hushlogin`, and `--noissue` on the agetty autologin override. Low risk; `cmdline.txt` must stay one line. |
+| **B. Plymouth splash (recommended)** | Black, then the WeldFlex logo from ~6.2 s, held until cage takes over | A, plus `plymouth` + `plymouth-themes` (Bookworm candidate 22.02.122-3+rpt1), a small WeldFlex theme with a pre-rotated 800×1280 image, and `splash` on the command line. Medium risk: the initramfs is rebuilt on the held kernel. |
+| **C. Hand-rolled framebuffer image** | Same as B | A, plus a script that writes a raw pre-rotated image to `/dev/fb0`. No packages and no initramfs rebuild, but fragile: anything printed to tty1 draws over it, and making it robust means putting the VT into graphics mode, which is re-implementing Plymouth. |
+| **D. Raspberry Pi's `rpi-splash-screen-support`** | n/a | Needs `fullscreen_logo`, which 6.6.31 lacks. Even on a newer kernel it could only appear at ~6.2 s, because the panel binds late, so it would add nothing over B. Revisit only if EDATEC ships a 6.12 BSP. |
+| **E. Custom logo compiled into the kernel** | n/a | Means rebuilding EDATEC's kernel. Rejected. |
+
+**Notes for B, when it is picked up** (a plan, none of it tried on the HMI):
+
+- **Hold the splash until cage.** Plymouth normally quits before getty
+  (`getty@.service` is ordered after `plymouth-quit-wait.service`), which would
+  leave ~6 s of black or text before cage. Override `plymouth-quit.service` to
+  run `plymouth quit --retain-splash`: the last frame stays and the VT stays in
+  graphics mode until cage takes the display. Expect about a second of black
+  while Chromium paints its first frame.
+- **The panel arrives late.** Plymouth waits only a limited time for a display
+  (`DeviceTimeout` in plymouthd's config) before falling back to text. Check it
+  against the ~6.2 s the panel takes. Adding the display modules to the
+  initramfs would bring the splash earlier, but it touches more of the boot path
+  than it is worth.
+- **Rotation direction needs one look** at the panel, since the session uses
+  transform 90.
+- **Side effects:** it also shows on shutdown and reboot, and it hides boot
+  errors from the panel. They are still in the journal over SSH, and the kiosk
+  has no keyboard to toggle Plymouth's detail view.
+- **Make it an installer step** in `install_rpi_kiosk.sh`, not hand edits, so a
+  rebuilt HMI gets it.
+- **First boot as a one-time trial.** Back up `initramfs_2712` and
+  `cmdline.txt`, set `update_initramfs=no` before installing so the package
+  can't overwrite the working initramfs, and build the new one to a separate
+  file. Boot it once with `sudo reboot '0 tryboot'`, with a `tryboot.txt` that
+  names that initramfs and a separate command-line file (`cmdline=`). A failed
+  trial returns to `config.txt` on the next power cycle. Promote the files only
+  after it works, with someone at the panel.
+
+**Open decisions for the owner:** B, or A first as a quick win; the splash look
+(logo on black or on the header blue, and whether it says "Starting…"); and
+when someone can be at the panel for the trial reboot.
+
+Sources: [Raspberry Pi docs, boot behaviour](https://github.com/raspberrypi/documentation/blob/master/documentation/asciidoc/computers/configuration/boot-behaviour.adoc),
+[`rpi-splash-screen-support` docs PR](https://github.com/raspberrypi/documentation/pull/4215/files),
+[Volumio on Plymouth and portrait panels](https://community.volumio.com/t/portrait-display-rotation-issues-why-its-broken-kernel-plymouth/74249),
+[Toradex on holding Plymouth until an app starts](https://community.toradex.com/t/overlap-docker-and-plymouth-services-boot/21869).
+
 ## Cross-reference
 
 Top-level SKILL.md's "CNDE connect-gate" section and gotcha table.

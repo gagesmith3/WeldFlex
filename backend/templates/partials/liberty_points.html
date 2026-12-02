@@ -1,0 +1,13 @@
+{# Taught-point check for the Liberty Test page (ui_liberty_points). #}
+<ul class="liberty-points-list">
+  {% for r in rows %}
+  <li class="{{ 'is-ok' if r.ok else 'is-missing' }}">
+    <strong>{{ r.name }}</strong>
+    {% if r.ok %}
+      <span>X {{ '%.1f' % r.pose[0] }}, Y {{ '%.1f' % r.pose[1] }}, Z {{ '%.1f' % r.pose[2] }}</span>
+    {% else %}
+      <span>Not readable{% if r.error %}: {{ r.error }}{% endif %}</span>
+    {% endif %}
+  </li>
+  {% endfor %}
+</ul>

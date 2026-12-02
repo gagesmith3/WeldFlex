@@ -1,0 +1,54 @@
+-- liberty_test.lua — the Admin page's Liberty Test: a two-point fire cycle.
+--
+-- The Liberty welder gun is on the robot, wired to the weld-trigger output
+-- (DO0). Each cycle: straight down from liberty_air to liberty_ground, settle,
+-- fire, wait, straight back up. Both points are taught by hand on the
+-- controller. The gun sends nothing back, so nothing is checked before firing.
+-- Built by backend/lua_builder.py's build_liberty_test_lua(); never edit the
+-- copy on the controller.
+
+tool = 2
+blend = -1
+wobj = 2
+speed = 10 --{{SPEED}}
+SETTLE_MS = 500 --{{SETTLE_MS}}
+AFTER_FIRE_MS = 1000 --{{AFTER_FIRE_MS}}
+PULSE_MS = 250 --{{PULSE_MS}}
+BOUNDARY_MS = 1500 --{{BOUNDARY_MS}}
+DO_WELD = 0
+
+-- WELD_ARMED, resolved once by lua_builder.RunMode. Published here and never
+-- changed below. WELD_DI_CHECK is published too but nothing here reads it.
+--{{RUN_MODE}}
+
+--{{CYCLE_COUNT}}
+
+-- Clear any press-time collision thresholds a stopped weld left behind, then
+-- move at the normal collision level, as the Points page does.
+CustomCollisionDetectionEnd()
+SetAnticollision(0, {3, 3, 3, 3, 3, 3}, 0)
+
+-- Start from the air point. The page's Move to Air puts the head there first.
+Lin(liberty_air, speed, -1, 0, 0)
+
+for cycleIndex = 1, cycleCount do --{{LOOP_START}}
+    Lin(liberty_ground, speed, -1, 0, 0)
+    WaitMs(SETTLE_MS)
+
+    if WELD_ARMED == 1 then
+        print(string.format("[LIBERTY] Cycle %d/%d: firing DO%d for %d ms", cycleIndex, cycleCount, DO_WELD, PULSE_MS))
+        SetDO(DO_WELD, 1, 0, 0)
+        SPLCSetDO(DO_WELD, 1)
+        WaitMs(PULSE_MS)
+        SetDO(DO_WELD, 0, 0, 0)
+        SPLCSetDO(DO_WELD, 0)
+    else
+        print(string.format("[LIBERTY] Cycle %d/%d: dry run, no fire", cycleIndex, cycleCount))
+    end
+
+    WaitMs(AFTER_FIRE_MS)
+    Lin(liberty_air, speed, -1, 0, 0)
+
+    WaitMs(BOUNDARY_MS) --{{CYCLE_MARKER}}
+    --{{GATE}}
+end

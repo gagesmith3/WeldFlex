@@ -10,6 +10,7 @@
         <select id="mgr-report-kind-filter" class="mgr-select-input" onchange="mgrFilterReportsByKind(this.value)">
           <option value="part" selected>Part runs</option>
           <option value="single_shot">Single Shot</option>
+          <option value="liberty_test">Liberty Test</option>
           <option value="all">All</option>
         </select>
       </div>
@@ -213,6 +214,7 @@
   function modeTags(r) {
     const tags = [];
     if (kindOf(r) === 'single_shot') tags.push('<span class="run-mode-tag is-neutral">single shot</span>');
+    if (kindOf(r) === 'liberty_test') tags.push('<span class="run-mode-tag is-neutral">liberty test</span>');
     if (r.arm_mode === 'live' || r.arm_mode === 'dry') {
       tags.push(`<span class="run-mode-tag ${r.arm_mode === 'live' ? 'is-live' : 'is-dry'}">${r.arm_mode}</span>`);
     }
@@ -452,6 +454,7 @@
     set('mgr-modal-stud-count', fmt(run.stud_count));
     const mode = [];
     if (kindOf(run) === 'single_shot') mode.push('Single shot');
+    if (kindOf(run) === 'liberty_test') mode.push('Liberty test');
     if (run.arm_mode) mode.push(run.arm_mode.toUpperCase());
     if (run.di_check === true) mode.push('DI check on');
     if (run.di_check === false) mode.push('DI check OFF');

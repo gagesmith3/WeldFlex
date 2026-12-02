@@ -6687,3 +6687,16 @@ body.kiosk .pd-part-delete-btn { opacity: 1; }
   .points-grid { gap: 10px; }
   .points-card { padding: 12px; }
 }
+
+/* Liberty Test page (Admin). Right column of the operator layout: a summary,
+   the taught-point check, and three stacked touch buttons. */
+.liberty-panel { gap: 8px; }
+.liberty-summary { margin: 0; font-size: 0.78rem; color: var(--text-muted, #555); }
+.liberty-points-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.liberty-points-list li { display: flex; flex-direction: column; padding: 4px 8px; border-radius: 6px; font-size: 0.72rem; }
+.liberty-points-list li.is-ok { background: #eaf6ec; color: #1d5c2a; }
+.liberty-points-list li.is-missing { background: #fdecec; color: #8a1f1f; }
+.liberty-points-list li span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.liberty-points-note { margin: 0; font-size: 0.72rem; }
+.liberty-actions { display: flex; flex-direction: column; gap: 8px; margin-top: auto; }
+.liberty-btn { min-height: 48px; display: flex; align-items: center; justify-content: center; gap: 8px; }

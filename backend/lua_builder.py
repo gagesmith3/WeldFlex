@@ -32,6 +32,14 @@ WELD_PATH = TEMPLATE_PATH.parent / WELD_PROGRAM_NAME
 SINGLE_SHOT_PROGRAM_NAME = "single_shot.lua"
 SINGLE_SHOT_TEMPLATE_PATH = TEMPLATE_PATH.parent / SINGLE_SHOT_PROGRAM_NAME
 
+# The Admin page's Liberty Test: liberty_air → liberty_ground → fire DO0 →
+# liberty_air, N times. See build_liberty_test_lua() and backend/liberty_test.py.
+LIBERTY_TEST_PROGRAM_NAME = "liberty_test.lua"
+LIBERTY_TEST_TEMPLATE_PATH = TEMPLATE_PATH.parent / LIBERTY_TEST_PROGRAM_NAME
+# The weld-trigger pulse. The Liberty gun is on the same cable as the normal
+# process, so it gets weld.lua's WELD_PULSE_MS; a test holds the two equal.
+WELD_PULSE_MS = 250
+
 # The no-motion DI monitor and its harness. Same two-file shape as weld.lua: the
 # monitor is upload-gated so the controller's post-upload check (which executes
 # top-level Lua) cannot start its loop, and the generated harness is the caller
@@ -891,6 +899,117 @@ def build_single_shot_lua(
         program_line_count=len(out),
         boundary_ms=dwell_ms,
         program_name=SINGLE_SHOT_PROGRAM_NAME,
+    )
+
+
+def build_liberty_test_lua(
+    cycles: int,
+    *,
+    run_mode: RunMode,
+    speed: int,
+    settle_ms: int,
+    after_fire_ms: int,
+    template_path: str | os.PathLike | None = None,
+    boundary_ms: int | None = None,
+) -> BuiltProgram:
+    """Substitute programs/liberty_test.lua's markers.
+
+    Same marker and line-tracking contract as build_single_shot_lua, but the
+    program calls no sub-file, so there is no weld.lua to pad the marker past.
+    Only `run_mode.armed` matters: the Liberty gun sends nothing back, so the
+    program never reads the DI check. The gate is always "none".
+    """
+    if not isinstance(run_mode, RunMode):
+        raise TypeError(f"run_mode must be a RunMode, got {run_mode!r}")
+    cycles = int(cycles)
+    if cycles < 1:
+        raise ValueError(f"cycles must be >= 1, got {cycles}")
+    speed_val = int(speed)
+    if not 1 <= speed_val <= 100:
+        raise ValueError(f"speed must be in [1, 100], got {speed!r}")
+    settle_val = int(settle_ms)
+    after_val = int(after_fire_ms)
+    if settle_val < 0 or after_val < 0:
+        raise ValueError("Liberty dwell times can't be negative")
+
+    path = Path(template_path) if template_path else LIBERTY_TEST_TEMPLATE_PATH
+    if not path.is_file():
+        raise FileNotFoundError(f"Lua template not found: {path}")
+    template_lines = path.read_text(encoding="utf-8").splitlines()
+
+    gate_mode = "none"
+    dwell_ms = default_boundary_ms(gate_mode) if boundary_ms is None else int(boundary_ms)
+
+    out: list[str] = []
+    loop_start_line = cycle_marker_line = gate_line = 0
+    seen: set[str] = set()
+
+    for line in template_lines:
+        indent = _indent_of(line)
+        if "--{{CYCLE_COUNT}}" in line:
+            out.append(f"{indent}cycleCount = {cycles}")
+            seen.add("CYCLE_COUNT")
+        elif "--{{BOUNDARY_MS}}" in line:
+            out.append(f"{indent}BOUNDARY_MS = {dwell_ms}")
+            seen.add("BOUNDARY_MS")
+        elif "--{{RUN_MODE}}" in line:
+            out.extend(run_mode.lua_rows(indent))
+            seen.add("RUN_MODE")
+        elif "--{{SPEED}}" in line:
+            out.append(f"{indent}speed = {speed_val}")
+            seen.add("SPEED")
+        elif "--{{SETTLE_MS}}" in line:
+            out.append(f"{indent}SETTLE_MS = {settle_val}")
+            seen.add("SETTLE_MS")
+        elif "--{{AFTER_FIRE_MS}}" in line:
+            out.append(f"{indent}AFTER_FIRE_MS = {after_val}")
+            seen.add("AFTER_FIRE_MS")
+        elif "--{{PULSE_MS}}" in line:
+            out.append(f"{indent}PULSE_MS = {WELD_PULSE_MS}")
+            seen.add("PULSE_MS")
+        elif "--{{GATE}}" in line:
+            gate_line = len(out) + 1
+            out.extend(_gate_rows(gate_mode, indent, default_gate_di(), default_gate_timeout_ms()))
+        elif "--{{LOOP_START}}" in line:
+            out.append(line.replace("--{{LOOP_START}}", "-- cycle loop"))
+            loop_start_line = len(out)
+        elif "--{{CYCLE_MARKER}}" in line:
+            out.append(line.replace("--{{CYCLE_MARKER}}", "-- cycle boundary"))
+            cycle_marker_line = len(out)
+        else:
+            out.append(line)
+
+    required = ("CYCLE_COUNT", "BOUNDARY_MS", "RUN_MODE", "SPEED",
+                "SETTLE_MS", "AFTER_FIRE_MS", "PULSE_MS")
+    missing = [f"--{{{{{name}}}}}" for name in required if name not in seen]
+    missing += [
+        name
+        for name, value in (
+            ("--{{LOOP_START}}", loop_start_line),
+            ("--{{CYCLE_MARKER}}", cycle_marker_line),
+            ("--{{GATE}}", gate_line),
+        )
+        if not value
+    ]
+    if missing:
+        raise RuntimeError(f"{path.name} is missing required marker(s): {', '.join(missing)}")
+    if not (loop_start_line < cycle_marker_line < gate_line):
+        raise RuntimeError(
+            f"{path.name} markers are out of order: loop_start={loop_start_line} "
+            f"cycle_marker={cycle_marker_line} gate={gate_line}"
+        )
+
+    return BuiltProgram(
+        text="\n".join(out) + "\n",
+        loop_start_line=loop_start_line,
+        cycle_marker_line=cycle_marker_line,
+        gate_line=gate_line,
+        stud_count=0,
+        cycles=cycles,
+        gate_mode=gate_mode,
+        program_line_count=len(out),
+        boundary_ms=dwell_ms,
+        program_name=LIBERTY_TEST_PROGRAM_NAME,
     )
 
 

@@ -42,6 +42,7 @@ from lua_builder import (
     WELD_PATH,
     WELD_PROGRAM_NAME,
     RunMode,
+    build_liberty_test_lua,
     build_single_shot_lua,
     build_weldflex_lua,
     check_stud_tag_limits,
@@ -65,9 +66,13 @@ from weld_tuning import WeldTuning
 log = logging.getLogger("weldflex.job")
 
 # "part" builds WeldFlex.lua from a recipe's stud list; "single_shot" builds
-# single_shot.lua for the Admin page's one-stud tool. Everything after the build
-# is shared.
-JOB_KINDS = ("part", "single_shot")
+# single_shot.lua for the Admin page's one-stud tool; "liberty_test" builds
+# liberty_test.lua, the Admin page's two-point fire cycle for the Liberty gun.
+# Everything after the build is shared.
+JOB_KINDS = ("part", "single_shot", "liberty_test")
+# The Liberty Test moves between these two taught points (liberty_test.py).
+LIBERTY_POINTS = ("liberty_air", "liberty_ground")
+LIBERTY_TOOL_WOBJ = (2, 2)
 
 MONITOR_INTERVAL_S = 0.25
 # A program can still read "stopped" for a moment after ProgramRun returns, so
@@ -389,6 +394,8 @@ class _Session:
     # The corner's taught point relative to zerozero, read once at load so the
     # build uses the same numbers the load checked.
     corner_ref: CornerRef = ZERO_REF
+    # Liberty Test runs only: speed, settle_ms and after_fire_ms.
+    liberty: dict | None = None
     started_at: str | None = None
     started_ts: float | None = None
     ended_at: str | None = None
@@ -493,6 +500,7 @@ class JobManager:
         stud_reload_ms: int | None = None,
         origin_corner: str = DEFAULT_CORNER,
         start_stud: int | str | None = 1,
+        liberty: dict | None = None,
     ) -> JobSnapshot:
         """Queue a part (or a single shot) for running.
 
@@ -514,7 +522,9 @@ class JobManager:
           load rather than when Run is pressed. Single shots ignore it.
         * **The entry point** — `kind` picks the builder (`JOB_KINDS`), and
           `gate_mode` what happens between cycles. "single_shot" jobs pass a
-          one-point `studs` list (`[{"x":..., "y":...}]`).
+          one-point `studs` list (`[{"x":..., "y":...}]`). "liberty_test" jobs
+          pass no studs and a `liberty` dict (speed, settle_ms, after_fire_ms);
+          they run with gate "none" and never check the DI inputs.
 
         Rejected while a job is still active. A terminal job is replaced rather
         than blocking the load — `clear()` is for dismissing the result
@@ -528,6 +538,15 @@ class JobManager:
             raise JobError(f"Unknown arm mode {arm_mode!r}; every run must be live or dry")
         if not isinstance(di_check, bool):
             raise JobError(f"DI check must be true or false, got {di_check!r}")
+        if kind == "liberty_test":
+            if gate_mode != "none":
+                raise JobError("A Liberty test runs continuously; its gate must be none")
+            if not isinstance(liberty, dict) or not {"speed", "settle_ms", "after_fire_ms"} <= set(liberty):
+                raise JobError("A Liberty test needs its speed, settle and after-fire settings")
+            liberty = {k: int(liberty[k]) for k in ("speed", "settle_ms", "after_fire_ms")}
+            studs = []
+        else:
+            liberty = None
         try:
             origin_corner = parse_corner(origin_corner, strict=True)
             corner_ref = ZERO_REF
@@ -571,6 +590,7 @@ class JobManager:
                 stud_reload_ms=stud_reload_ms,
                 origin_corner=origin_corner,
                 corner_ref=corner_ref,
+                liberty=liberty,
             )
             snap = self._snapshot_locked()
         log.info("job loaded run_id=%s kind=%s part=%r cycles=%d gate=%s arm=%s di_check=%s "
@@ -865,6 +885,39 @@ class JobManager:
             self._state_map = STATE_MAP
         return self._state_map.get(getattr(snap, "program_state_raw", None), "unknown")
 
+    def _ft_sensor_num(self) -> int:
+        """The F/T sensor's controller number, after checking it is the XJC 24/0."""
+        ft_config = self._robot.ft_config()
+        if ft_config.get("company") != 24 or ft_config.get("device") != 0:
+            raise JobError(
+                "Force sensor configuration is not XJC device 24/0; initialize the force sensor before running"
+            )
+        ft_sensor_num = ft_config.get("number")
+        if not isinstance(ft_sensor_num, int) or not 1 <= ft_sensor_num <= 255:
+            raise JobError(
+                f"Force sensor reported an invalid controller number: {ft_sensor_num!r}"
+            )
+        return ft_sensor_num
+
+    def _check_liberty_ready(self) -> None:
+        """Refuse a Liberty test unless tool 2 / wobj 2 are active and both points read back."""
+        try:
+            tool_wobj = tuple(self._robot.active_tool_wobj())
+        except Exception as exc:  # noqa: BLE001
+            raise JobError(str(exc)) from exc
+        if tool_wobj != LIBERTY_TOOL_WOBJ:
+            raise JobError(
+                f"The controller has tool {tool_wobj[0]} / wobj {tool_wobj[1]} active; the Liberty "
+                f"test needs tool {LIBERTY_TOOL_WOBJ[0]} / wobj {LIBERTY_TOOL_WOBJ[1]}"
+            )
+        for name in LIBERTY_POINTS:
+            try:
+                pose = self._robot.teach_point_pose(name)
+            except Exception as exc:  # noqa: BLE001
+                raise JobError(f"{name} isn't taught on the controller: {exc}") from exc
+            if not pose or len(pose) < 6:
+                raise JobError(f"{name} isn't taught on the controller")
+
     def _launch(self, run_id: str) -> None:
         """Build → upload → run, on our own thread. Any failure ends the job."""
         # The last run may still be reading where it stopped; this one is about
@@ -898,22 +951,28 @@ class JobManager:
                 origin_corner = sess.origin_corner
                 corner_ref = sess.corner_ref
                 start_stud = sess.start_stud
+                liberty = dict(sess.liberty) if sess.liberty else None
 
-            ft_config = self._robot.ft_config()
-            if ft_config.get("company") != 24 or ft_config.get("device") != 0:
-                raise JobError(
-                    "Force sensor configuration is not XJC device 24/0; initialize the force sensor before running"
-                )
-            ft_sensor_num = ft_config.get("number")
-            if not isinstance(ft_sensor_num, int) or not 1 <= ft_sensor_num <= 255:
-                raise JobError(
-                    f"Force sensor reported an invalid controller number: {ft_sensor_num!r}"
-                )
+            # The Liberty gun is not the force-sensing weld head, so it skips the
+            # F/T check every other run needs, and checks its points instead.
+            if kind == "liberty_test":
+                ft_sensor_num = None
+                self._check_liberty_ready()
+            else:
+                ft_sensor_num = self._ft_sensor_num()
 
             # Before the build: whether the program may write the progress slots.
             progress_tracking = kind == "part" and self._check_stud_progress(run_id)
 
-            if kind == "single_shot":
+            if kind == "liberty_test":
+                built = build_liberty_test_lua(
+                    cycles,
+                    run_mode=run_mode,
+                    speed=liberty["speed"],
+                    settle_ms=liberty["settle_ms"],
+                    after_fire_ms=liberty["after_fire_ms"],
+                )
+            elif kind == "single_shot":
                 if not studs:
                     raise JobError("Single shot has no target point set")
                 built = build_single_shot_lua(
@@ -960,9 +1019,11 @@ class JobManager:
             weld_tmp_path = os.path.join(tmp_dir, WELD_PROGRAM_NAME)
             try:
                 # Upload weld.lua sub-process first so NewDofile executes the latest code.
-                weld_text = strip_lua_comments(WELD_PATH.read_text(encoding="utf-8"))
-                Path(weld_tmp_path).write_text(weld_text, encoding="utf-8")
-                self._robot.upload_program(weld_tmp_path, replace=True)
+                # The Liberty test calls no sub-file.
+                if kind != "liberty_test":
+                    weld_text = strip_lua_comments(WELD_PATH.read_text(encoding="utf-8"))
+                    Path(weld_tmp_path).write_text(weld_text, encoding="utf-8")
+                    self._robot.upload_program(weld_tmp_path, replace=True)
 
                 Path(tmp_path).write_text(built.text, encoding="utf-8")
                 uploaded = self._robot.upload_program(tmp_path, replace=True)
@@ -1363,6 +1424,8 @@ class JobManager:
                 "stud_type": sess.stud_type,
                 "substrate": sess.substrate,
             }
+            if sess.liberty:
+                record["liberty"] = dict(sess.liberty)
             launched_part = sess.kind == "part" and sess.launched_ts is not None
             tracked = launched_part and sess.progress_tracking
             if launched_part and not sess.progress_tracking:

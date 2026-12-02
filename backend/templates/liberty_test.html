@@ -1,0 +1,157 @@
+{% extends "base.html" %}
+{% from "components/ui.html" import action_button, panel_shell, htmx_mount with context %}
+
+{% block body %}
+<div class="operator-main-body">
+  {# Same job panel as the operator home page: progress, Pause/Resume/Stop. #}
+  <div class="operator-left-col">
+    {{ htmx_mount('operator-current-job-mount', '/ui/job/status', 'load', 'innerHTML',
+                  class_name='operator-job-mount') }}
+  </div>
+
+  {% call panel_shell('Liberty Test', class_name='operator-links-panel liberty-panel') %}
+    <p class="liberty-summary">
+      Air → ground → fire DO0 → air, at {{ settings.speed }}%.
+      Settle {{ settings.settle_ms }} ms, after fire {{ settings.after_fire_ms }} ms.
+    </p>
+    <div id="liberty-points" class="liberty-points"
+         hx-get="/ui/liberty/points" hx-trigger="load" hx-swap="innerHTML">
+      <p class="liberty-points-note">Checking taught points…</p>
+    </div>
+    <div class="liberty-actions">
+      <button type="button" class="btn primary liberty-btn" onclick="openAirModal()">
+        {{ icon_safe('map_pin', fallback='circle', width=18, height=18) }}
+        <span>Move to Air</span>
+      </button>
+      <button type="button" class="btn run liberty-btn" onclick="openStartModal()">
+        {{ icon_safe('play', fallback='circle', width=18, height=18) }}
+        <span>Start Test</span>
+      </button>
+      <button type="button" class="btn primary liberty-btn" onclick="openLibertyModal('lib-settings-modal')">
+        {{ icon_safe('settings', fallback='circle', width=18, height=18) }}
+        <span>Settings</span>
+      </button>
+    </div>
+  {% endcall %}
+</div>
+
+<!-- Start modal: Live or Dry every run, no default; cycles prefilled from settings. -->
+<div id="lib-start-modal" class="wf-modal-overlay" hidden onclick="if (event.target === this) closeLibertyModal('lib-start-modal')">
+  <div class="wf-modal">
+    <p class="wf-modal-msg">Start Liberty test</p>
+    <form hx-post="/ui/liberty/start" hx-target="#toast-rack" hx-swap="innerHTML"
+          hx-disabled-elt="#lib-start-btn"
+          hx-on::after-request="closeLibertyModal('lib-start-modal'); htmx.ajax('GET', '/ui/job/status', {target: '#operator-current-job-mount', swap: 'innerHTML'})">
+      <label class="run-modal-label" for="lib_cycles">Cycles ({{ limits.CYCLES_MIN }}–{{ limits.CYCLES_MAX }})</label>
+      <input id="lib_cycles" name="cycles" type="text" inputmode="none" data-kbd="num"
+             value="{{ settings.cycles }}" required>
+      <span class="run-modal-label">Weld mode</span>
+      <div class="arm-mode-seg" role="group" aria-label="Weld mode">
+        <button type="button" class="btn arm-mode-btn" data-arm-mode="live" aria-pressed="false"
+                onclick="pickLibertyArm('live')">Live</button>
+        <button type="button" class="btn arm-mode-btn" data-arm-mode="dry" aria-pressed="false"
+                onclick="pickLibertyArm('dry')">Dry</button>
+      </div>
+      <p class="arm-mode-di-note">Live fires DO0 every cycle with no input checks. Start from Liberty Air.</p>
+      <input type="hidden" id="lib-arm-mode" name="arm_mode" value="">
+      <div class="wf-modal-actions">
+        <button type="button" class="btn wf-cancel" onclick="closeLibertyModal('lib-start-modal')">Cancel</button>
+        <button type="submit" class="btn run" id="lib-start-btn" disabled>Start</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- Move to Air: the Points page's safe move (lift, level, straight down). -->
+<div id="lib-air-modal" class="wf-modal-overlay" hidden onclick="if (event.target === this) closeLibertyModal('lib-air-modal')">
+  <div class="wf-modal points-modal">
+    <p class="wf-modal-msg">Move to {{ air.label }}?</p>
+    <div id="points-plan" hx-on::after-swap="airPlanLoaded()"></div>
+    <p class="points-modal-warn">The robot will move. Keep the cell clear.</p>
+    <form hx-post="/ui/points/move" hx-target="#toast-rack" hx-swap="innerHTML"
+          hx-disabled-elt="#lib-air-btn"
+          hx-on::after-request="closeLibertyModal('lib-air-modal')">
+      <input type="hidden" name="point" value="{{ air.name }}">
+      <div class="wf-modal-actions points-modal-actions">
+        <button type="button" class="btn wf-cancel" onclick="closeLibertyModal('lib-air-modal')">Cancel</button>
+        <button type="submit" class="btn run" id="lib-air-btn" name="mode" value="to" disabled>Move</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- Settings modal. Plain text inputs: the kiosk number pad writes .value. -->
+<div id="lib-settings-modal" class="wf-modal-overlay" hidden onclick="if (event.target === this) closeLibertyModal('lib-settings-modal')">
+  <div class="wf-modal wf-modal-wide">
+    <p class="wf-modal-msg">Liberty Test Settings</p>
+    <form class="settings-grid" hx-post="/ui/liberty/save" hx-target="#toast-rack" hx-swap="innerHTML"
+          hx-on::after-request="afterLibertySave(event)">
+      <div>
+        <label for="lib_speed">Speed (%, {{ limits.SPEED_MIN }}–{{ limits.SPEED_MAX }})</label>
+        <input id="lib_speed" name="speed" type="text" inputmode="none" data-kbd="num"
+               value="{{ settings.speed }}" required>
+      </div>
+      <div>
+        <label for="lib_settle">Settle at ground (ms)</label>
+        <input id="lib_settle" name="settle_ms" type="text" inputmode="none" data-kbd="num"
+               value="{{ settings.settle_ms }}" required>
+      </div>
+      <div>
+        <label for="lib_after">Wait after fire (ms)</label>
+        <input id="lib_after" name="after_fire_ms" type="text" inputmode="none" data-kbd="num"
+               value="{{ settings.after_fire_ms }}" required>
+      </div>
+      <div>
+        <label for="lib_default_cycles">Default cycles</label>
+        <input id="lib_default_cycles" name="cycles" type="text" inputmode="none" data-kbd="num"
+               value="{{ settings.cycles }}" required>
+      </div>
+      <div class="settings-actions wf-modal-actions">
+        <button type="button" class="btn wf-cancel" onclick="closeLibertyModal('lib-settings-modal')">Cancel</button>
+        {{ action_button('Save Settings', variant='run', icon='save', button_type='submit') }}
+      </div>
+    </form>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+function openLibertyModal(id) { document.getElementById(id).removeAttribute('hidden'); }
+function closeLibertyModal(id) { document.getElementById(id).setAttribute('hidden', ''); }
+function afterLibertySave(event) {
+  if (!event.detail.xhr.getResponseHeader('X-Liberty-Saved')) return;
+  closeLibertyModal('lib-settings-modal');
+  window.location.reload();
+}
+// Live or Dry is picked for every run; opening the modal clears the last choice.
+function openStartModal() {
+  pickLibertyArm('');
+  openLibertyModal('lib-start-modal');
+}
+function pickLibertyArm(mode) {
+  document.getElementById('lib-arm-mode').value = mode;
+  document.querySelectorAll('#lib-start-modal [data-arm-mode]').forEach(function (b) {
+    var on = b.dataset.armMode === mode;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-pressed', on ? 'true' : 'false');
+  });
+  document.getElementById('lib-start-btn').disabled = !mode;
+}
+// The plan is fetched fresh on open; Move stays disabled until it arrives clean.
+function openAirModal() {
+  var plan = document.getElementById('points-plan');
+  plan.innerHTML = '<p class="points-plan-note">Planning…</p>';
+  document.getElementById('lib-air-btn').disabled = true;
+  openLibertyModal('lib-air-modal');
+  htmx.ajax('GET', '/ui/points/plan?point={{ air.name|urlencode }}', { target: '#points-plan', swap: 'innerHTML' });
+}
+function airPlanLoaded() {
+  document.getElementById('lib-air-btn').disabled = !document.getElementById('points-plan-ok');
+}
+document.addEventListener('keydown', function (e) {
+  if (e.key !== 'Escape') return;
+  ['lib-start-modal', 'lib-air-modal', 'lib-settings-modal'].forEach(closeLibertyModal);
+});
+</script>
+{% endblock %}

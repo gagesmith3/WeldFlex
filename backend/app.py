@@ -41,6 +41,7 @@ from lua_builder import (
 import part_origin
 import base_keepout
 import point_moves
+import liberty_test
 import weld_tuning
 import wifi
 from robot_service import STATE_MAP as ROBOT_STATE_MAP, WeldFlexRobotService
@@ -1406,7 +1407,15 @@ POINTS = [
     {"name": "pitstop",  "label": "Pit Stop",  "icon": "map_pin",   "taught": True,
      "desc": "Service position"},
 ]
-_POINTS_BY_NAME = {p["name"]: p for p in POINTS}
+# The Liberty Test's two points. Not on the Points page grid; the Liberty Test
+# page moves to liberty_air through the same plan/move routes.
+LIBERTY_POINTS = [
+    {"name": liberty_test.AIR_POINT, "label": "Liberty Air", "icon": "map_pin", "taught": True,
+     "desc": "Above the Liberty test spot; each cycle starts and ends here"},
+    {"name": liberty_test.GROUND_POINT, "label": "Liberty Ground", "icon": "map_pin", "taught": True,
+     "desc": "Where the Liberty gun fires"},
+]
+_POINTS_BY_NAME = {p["name"]: p for p in POINTS + LIBERTY_POINTS}
 
 @app.route("/operator/points")
 def points_page():
@@ -1514,6 +1523,90 @@ def ui_points_stop():
     except Exception as e:
         ok, payload = False, {"error": str(e)}
     return render_template("partials/command_result.html", ok=ok, title="Stop", payload=payload)
+
+# ---------------------------------------------------------------------------
+# Liberty Test (Admin): liberty_air → liberty_ground → fire DO0 → liberty_air,
+# N times, through the job manager (programs/liberty_test.lua). Live or Dry is
+# picked for every run. The Liberty gun sends nothing back, so there is no DI
+# check. Settings live in liberty_test.json (backend/liberty_test.py).
+# ---------------------------------------------------------------------------
+
+@app.route("/operator/liberty-test")
+def liberty_test_page():
+    return render_template(
+        "liberty_test.html", page_title="Liberty Test",
+        settings=liberty_test.load(), limits=liberty_test,
+        air=_POINTS_BY_NAME[liberty_test.AIR_POINT],
+    )
+
+@app.route("/ui/liberty/points")
+def ui_liberty_points():
+    """Whether both Liberty points read back from the controller. Loaded after
+    the page, so an unreachable robot never holds up the page itself."""
+    rows = []
+    for name in liberty_test.POINT_NAMES:
+        try:
+            pose = robot.teach_point_pose(name)
+            rows.append({"name": name, "ok": bool(pose) and len(pose) >= 6,
+                         "pose": pose, "error": None})
+        except Exception as exc:
+            rows.append({"name": name, "ok": False, "pose": None, "error": str(exc)})
+    return render_template("partials/liberty_points.html", rows=rows)
+
+@app.route("/ui/liberty/save", methods=["POST"])
+def ui_liberty_save():
+    title = "Liberty Test Settings"
+    try:
+        settings = liberty_test.LibertySettings(
+            speed=request.form.get("speed", ""),
+            settle_ms=request.form.get("settle_ms", ""),
+            after_fire_ms=request.form.get("after_fire_ms", ""),
+            cycles=request.form.get("cycles", ""),
+        )
+        liberty_test.save(settings)
+    except (ValueError, OSError) as e:
+        return render_template("partials/command_result.html", ok=False, title=title,
+                               payload={"error": str(e)})
+    resp = make_response(render_template(
+        "partials/command_result.html", ok=True, title=title,
+        payload={"summary": f"{settings.speed}% speed, settle {settings.settle_ms} ms, "
+                            f"after fire {settings.after_fire_ms} ms, {settings.cycles} cycles"},
+    ))
+    resp.headers["X-Liberty-Saved"] = "1"
+    return resp
+
+@app.route("/ui/liberty/start", methods=["POST"])
+def ui_liberty_start():
+    """Load and start a Liberty test. Live or Dry has no default; cycles come
+    from the start modal, the motion settings from the saved settings."""
+    title = "Liberty Test"
+    arm_mode = (request.form.get("arm_mode") or "").strip().lower()
+    if arm_mode not in ARM_MODES:
+        return render_template("partials/command_result.html", ok=False, title=title,
+                               payload={"error": "Choose Live or Dry for this run."})
+    try:
+        cycles = liberty_test.parse_cycles(request.form.get("cycles", ""))
+    except ValueError as e:
+        return render_template("partials/command_result.html", ok=False, title=title,
+                               payload={"error": str(e)})
+    settings = liberty_test.load()
+    try:
+        job.load(
+            liberty_test.PART_ID, liberty_test.PART_NAME, [], cycles,
+            arm_mode=arm_mode,
+            di_check=False,
+            kind="liberty_test",
+            gate_mode="none",
+            liberty={"speed": settings.speed, "settle_ms": settings.settle_ms,
+                     "after_fire_ms": settings.after_fire_ms},
+        )
+        job.start()
+        ok, payload = True, {"summary": f"{arm_mode.capitalize()} Liberty test launched, {cycles} cycles"}
+    except JobError as exc:
+        ok, payload = False, {"error": str(exc)}
+    except Exception as e:
+        ok, payload = False, {"error": str(e)}
+    return render_template("partials/command_result.html", ok=ok, title=title, payload=payload)
 
 @app.route("/operator/tcp-calibrate")
 def tcp_calibrate_page():

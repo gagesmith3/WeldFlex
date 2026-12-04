@@ -402,6 +402,8 @@ class _Session:
     corner_ref: CornerRef = ZERO_REF
     # Liberty Test runs only: speed, settle_ms and after_fire_ms.
     liberty: dict | None = None
+    # Last reported program line, for the Liberty line log below.
+    logged_line: Any = None
     started_at: str | None = None
     started_ts: float | None = None
     ended_at: str | None = None
@@ -1218,9 +1220,15 @@ class JobManager:
                          sess.cycles_done, sess.cycles_target, sess.run_id)
                 events.append(("gated", {"error": None, "held_by": "program"}))
             else:
-                banked = sess.tracker.observe(
-                    getattr(snap, "current_line", None), getattr(snap, "line_edge_seq", None)
-                )
+                line = getattr(snap, "current_line", None)
+                if sess.kind == "liberty_test" and line != sess.logged_line:
+                    # Diagnostic: which lines the controller reports through a
+                    # Liberty cycle. The tracker missed every other cycle live on
+                    # 2026-12-04 and the reported line sequence is not known.
+                    sess.logged_line = line
+                    log.info("liberty line %s state=%s src=%s run_id=%s", line, program_state,
+                             getattr(snap, "telemetry_source", None), sess.run_id)
+                banked = sess.tracker.observe(line, getattr(snap, "line_edge_seq", None))
                 if banked:
                     now = time.time()
                     if sess.cycle_start_ts:

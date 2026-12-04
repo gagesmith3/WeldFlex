@@ -50,9 +50,12 @@ for cycleIndex = 1, cycleCount do --{{LOOP_START}}
         print(string.format("[LIBERTY] Cycle %d/%d: dry run, no fire", cycleIndex, cycleCount))
     end
 
-    WaitMs(AFTER_FIRE_MS)
+    -- The cycle counts here, once the shot is done. The status feed reports
+    -- each line for only about a frame, so this marker, the lift and the
+    -- boundary wait below are three chances to see the cycle end.
+    WaitMs(AFTER_FIRE_MS) --{{CYCLE_MARKER}}
     Lin(liberty_air, speed, -1, 0, 0)
 
-    WaitMs(BOUNDARY_MS) --{{CYCLE_MARKER}}
+    WaitMs(BOUNDARY_MS)
     --{{GATE}}
 end

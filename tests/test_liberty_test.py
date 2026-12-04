@@ -84,10 +84,13 @@ def test_marker_lines_bracket_the_cycle():
     built = _build()
     lines = built.text.splitlines()
     assert "for cycleIndex = 1, cycleCount do" in lines[built.loop_start_line - 1]
-    assert "WaitMs(BOUNDARY_MS)" in lines[built.cycle_marker_line - 1]
+    # The cycle counts at the after-fire wait: past the shot, before the lift.
+    assert "WaitMs(AFTER_FIRE_MS)" in lines[built.cycle_marker_line - 1]
     assert built.loop_start_line < built.cycle_marker_line < built.gate_line <= built.program_line_count
     body = "\n".join(lines[built.loop_start_line:built.cycle_marker_line])
-    assert body.index("Lin(liberty_ground") < body.index("SetDO(DO_WELD, 1") < body.index("Lin(liberty_air")
+    assert body.index("Lin(liberty_ground") < body.index("SetDO(DO_WELD, 1")
+    tail = "\n".join(lines[built.cycle_marker_line - 1:built.gate_line])
+    assert tail.index("WaitMs(AFTER_FIRE_MS)") < tail.index("Lin(liberty_air") < tail.index("WaitMs(BOUNDARY_MS)")
 
 
 def test_program_moves_in_straight_lines_and_has_no_sub_file_or_pcall():
@@ -385,8 +388,10 @@ class FeedLibertyRobot(LibertyRobot):
 
     def cycle(self, built):
         with self._lock:
+            # As seen live: the descent and settle, then only the lift (the
+            # marker and the boundary wait both go unreported this cycle).
             for line in (built.loop_start_line + 1, built.loop_start_line + 2,
-                         built.cycle_marker_line - 2, built.cycle_marker_line):
+                         built.cycle_marker_line + 1):
                 self.events.append((len(self.events) + 1, line))
 
 

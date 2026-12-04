@@ -88,6 +88,9 @@ STARTUP_TIMEOUT_S = 20.0
 # Belt-and-braces finish once the target count is reached, in case the controller
 # never reports the stopped edge. Same idea as the old Liberty fallback.
 COMPLETION_FALLBACK_S = 4.0
+# A Liberty cycle counts at its after-fire wait, before the wait (up to 10 s),
+# the lift and the boundary wait, so the program legitimately runs on that long.
+LIBERTY_COMPLETION_FALLBACK_S = 30.0
 # Slack on top of the boundary dwell before `_gate` gives up waiting for the
 # program's own `Pause()` and sends a ProgramPause itself. The cycle banks at the
 # *start* of the dwell and `Pause()` runs at the end of it, so the wait has to
@@ -1258,7 +1261,9 @@ class JobManager:
             if sess.completed_since is None:
                 sess.completed_since = time.time()
             elif program_state == "stopped" or (
-                time.time() - sess.completed_since >= COMPLETION_FALLBACK_S
+                time.time() - sess.completed_since >= (
+                    LIBERTY_COMPLETION_FALLBACK_S if sess.kind == "liberty_test"
+                    else COMPLETION_FALLBACK_S)
             ):
                 return ("finish", JobState.COMPLETED.value, None)
             return None

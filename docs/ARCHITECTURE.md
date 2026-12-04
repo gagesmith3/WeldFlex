@@ -165,6 +165,13 @@ Consequences worth knowing:
   since a program halted mid-pulse leaves it high. Settings (speed, settle,
   after-fire wait, default cycles) are in `backend/liberty_test.json`, not
   `recipes.json`. Liberty runs are left out of the day's totals.
+  The program writes its own cycle count to system variable 11 after each
+  shot (once the host has zeroed and read it back), and the run's count is
+  the larger of that and the line tracker's: the tracker alone missed 3 of
+  100 live on 2026-12-04. A program that ends short is re-read once before
+  the run is called stopped. When a run ends, `slack_notify` posts the result
+  through connectBot's notification bridge if `WELDFLEX_SLACK_BRIDGE_URL` and
+  `_TOKEN` are set.
 - **A stud is stored the way the part is measured, and inlined the way the
   robot needs it.** Each part saves an `origin_corner`, the bed corner it is
   tooled against, and its X/Y run inward from that corner so they are never

@@ -444,10 +444,20 @@ class _Session:
     stud_fired_tag: int = 0
     # Set once, when the job has ended and the progress is final.
     progress: dict | None = None
+    # Liberty runs only: the program's own cycle count (system variable 11),
+    # as sampled, kept as a running max. Used when progress_tracking is on.
+    controller_cycles: int = 0
 
     @property
     def cycles_done(self) -> int:
-        return self.tracker.cycles_done if self.tracker else 0
+        """The line tracker's count, or the controller's own count when that
+        is ahead. Neither ever counts a cycle that didn't happen, so the
+        larger one is the better reading; the tracker only ever misses."""
+        tracked = self.tracker.cycles_done if self.tracker else 0
+        counted = self.controller_cycles
+        if self.cycles_target:
+            counted = min(counted, self.cycles_target)
+        return max(tracked, counted)
 
 
 # Deferred actions a monitor tick can ask for, run by the caller once the lock is
@@ -1013,7 +1023,9 @@ class JobManager:
                 ft_sensor_num = self._ft_sensor_num()
 
             # Before the build: whether the program may write the progress slots.
-            progress_tracking = kind == "part" and self._check_stud_progress(run_id)
+            # A Liberty run uses the first of them for its own cycle count.
+            progress_tracking = (kind in ("part", "liberty_test")
+                                 and self._check_stud_progress(run_id))
 
             if kind == "liberty_test":
                 built = build_liberty_test_lua(
@@ -1022,6 +1034,7 @@ class JobManager:
                     speed=liberty["speed"],
                     settle_ms=liberty["settle_ms"],
                     after_fire_ms=liberty["after_fire_ms"],
+                    cycle_counter=progress_tracking,
                 )
             elif kind == "single_shot":
                 if not studs:
@@ -1169,7 +1182,13 @@ class JobManager:
             if action == _GATE:
                 self._gate(run_id)
             elif action is not None and action[0] == "finish":
-                self._finish(run_id, action[1], error=action[2])
+                status, error = action[1], action[2]
+                if status == JobState.STOPPED.value:
+                    final_events: list[tuple[str, dict]] = []
+                    status, error = self._final_liberty_count(run_id, status, error, final_events)
+                    for name, detail in final_events:
+                        self._event(run_id, name, detail)
+                self._finish(run_id, status, error=error)
                 return
 
             self._stop.wait(MONITOR_INTERVAL_S)
@@ -1226,6 +1245,12 @@ class JobManager:
                 log.info("job gated at cycle %d/%d run_id=%s",
                          sess.cycles_done, sess.cycles_target, sess.run_id)
                 events.append(("gated", {"error": None, "held_by": "program"}))
+            elif sess.kind == "liberty_test":
+                before = sess.cycles_done
+                for line, edge_seq in self._tracker_samples_locked(sess, snap):
+                    sess.tracker.observe(line, edge_seq)
+                self._sample_controller_count_locked(sess, snap)
+                self._bank_new_cycles_locked(sess, before, events)
             else:
                 for line, edge_seq in self._tracker_samples_locked(sess, snap):
                     if not sess.tracker.observe(line, edge_seq):
@@ -1320,6 +1345,65 @@ class JobManager:
         if getattr(snap, "telemetry_source", None) != "8083":
             return sample
         return [(event, None) for event in lines]
+
+    @staticmethod
+    def _sample_controller_count_locked(sess: _Session, snap: Any) -> None:
+        """Fold the Liberty program's own cycle count (system variable 11, read
+        by the job telemetry sampler) into the session."""
+        if not sess.progress_tracking:
+            return
+        count = getattr(snap, "stud_done_tag", None)
+        if isinstance(count, int) and not isinstance(count, bool):
+            sess.controller_cycles = max(sess.controller_cycles, count)
+
+    @staticmethod
+    def _bank_new_cycles_locked(sess: _Session, before: int, events: list) -> None:
+        """Record the cycles a Liberty tick added: times, log and events.
+
+        More than one can arrive in a tick when the controller's count catches
+        up on cycles the line tracker missed. Their time since the last count
+        is split evenly between them, so one missed count doesn't show as a
+        double-length cycle.
+        """
+        added = sess.cycles_done - before
+        if added <= 0:
+            return
+        now = time.time()
+        if sess.cycle_start_ts:
+            each = round((now - sess.cycle_start_ts) / added, 2)
+            sess.cycle_times.extend([each] * added)
+        sess.cycle_start_ts = now
+        for done in range(before + 1, before + added + 1):
+            log.info("cycle %d/%d run_id=%s", done, sess.cycles_target, sess.run_id)
+            events.append(("cycle", {
+                "cycles_done": done,
+                "cycles_target": sess.cycles_target,
+                "cycle_s": sess.cycle_times[-1] if sess.cycle_times else None,
+            }))
+
+    def _final_liberty_count(self, run_id: str, status: str, error: str | None,
+                             events: list) -> tuple[str, str | None]:
+        """When a counted Liberty program ends short of its target, read the
+        controller's count once more before calling the run stopped: the last
+        sample can be a cycle behind. Reaching the target makes it completed."""
+        with self._lock:
+            sess = self._session
+            if (sess is None or sess.run_id != run_id or sess.kind != "liberty_test"
+                    or not sess.progress_tracking):
+                return status, error
+        tags = self._read_progress(run_id)
+        with self._lock:
+            sess = self._session
+            if sess is None or sess.run_id != run_id:
+                return status, error
+            before = sess.cycles_done
+            if tags is not None:
+                sess.controller_cycles = max(sess.controller_cycles, int(tags[0]))
+            self._bank_new_cycles_locked(sess, before, events)
+            done, target = sess.cycles_done, sess.cycles_target
+        if target and done >= target:
+            return JobState.COMPLETED.value, None
+        return status, f"Program ended after {done} of {target} cycles"
 
     @staticmethod
     def _sample_progress_locked(sess: _Session, snap: Any) -> None:
@@ -1513,6 +1597,9 @@ class JobManager:
             }
             if sess.liberty:
                 record["liberty"] = dict(sess.liberty)
+                # None when the controller count was unavailable for this run.
+                record["controller_cycles"] = (
+                    sess.controller_cycles if sess.progress_tracking else None)
             launched_part = sess.kind == "part" and sess.launched_ts is not None
             tracked = launched_part and sess.progress_tracking
             if launched_part and not sess.progress_tracking:

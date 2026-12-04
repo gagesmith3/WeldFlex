@@ -911,8 +911,12 @@ def build_liberty_test_lua(
     after_fire_ms: int,
     template_path: str | os.PathLike | None = None,
     boundary_ms: int | None = None,
+    cycle_counter: bool = False,
 ) -> BuiltProgram:
     """Substitute programs/liberty_test.lua's markers.
+
+    `cycle_counter` turns on the program's write of its cycle count to system
+    variable 11. Only set it once the host has checked that variable exists.
 
     Same marker and line-tracking contract as build_single_shot_lua, but the
     program calls no sub-file, so there is no weld.lua to pad the marker past.
@@ -967,6 +971,9 @@ def build_liberty_test_lua(
         elif "--{{PULSE_MS}}" in line:
             out.append(f"{indent}PULSE_MS = {WELD_PULSE_MS}")
             seen.add("PULSE_MS")
+        elif "--{{CYCLE_COUNTER}}" in line:
+            out.append(f"{indent}CYCLE_COUNTER = {1 if cycle_counter else 0}")
+            seen.add("CYCLE_COUNTER")
         elif "--{{GATE}}" in line:
             gate_line = len(out) + 1
             out.extend(_gate_rows(gate_mode, indent, default_gate_di(), default_gate_timeout_ms()))
@@ -980,7 +987,7 @@ def build_liberty_test_lua(
             out.append(line)
 
     required = ("CYCLE_COUNT", "BOUNDARY_MS", "RUN_MODE", "SPEED",
-                "SETTLE_MS", "AFTER_FIRE_MS", "PULSE_MS")
+                "SETTLE_MS", "AFTER_FIRE_MS", "PULSE_MS", "CYCLE_COUNTER")
     missing = [f"--{{{{{name}}}}}" for name in required if name not in seen]
     missing += [
         name

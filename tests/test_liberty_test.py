@@ -423,3 +423,83 @@ def test_liberty_ignores_line_events_from_before_the_run(tmp_path):
     time.sleep(0.6)
     assert mgr.snapshot().cycles_done == 0
     mgr.shutdown()
+
+
+# ---- the controller's own cycle count (system variable 11) ----
+
+def test_cycle_counter_is_off_unless_the_host_turns_it_on():
+    assert re.search(r"^CYCLE_COUNTER = 0$", _build().text, re.M)
+    built = build_liberty_test_lua(3, run_mode=RunMode("dry", di_check=False), speed=15,
+                                   settle_ms=400, after_fire_ms=900, cycle_counter=True)
+    assert re.search(r"^CYCLE_COUNTER = 1$", built.text, re.M)
+    # Written once per cycle, after the shot and before the counted wait.
+    lines = built.text.splitlines()
+    body = "\n".join(lines[built.loop_start_line:built.cycle_marker_line])
+    assert body.index("SetDO(DO_WELD, 1") < body.index("setCyclesDone(cycleIndex)")
+
+
+def _finished_record(tmp_path):
+    rows = (tmp_path / "run_history.jsonl").read_text(encoding="utf-8").splitlines()
+    return json.loads(rows[-1])
+
+
+def test_controller_count_fills_cycles_the_line_tracker_missed(tmp_path):
+    robot = FeedLibertyRobot()
+    robot.feed(0)
+    built = _build(cycles=3)
+    mgr = make_manager(tmp_path, robot)
+    _load(mgr)
+    mgr.start()
+    wait_state(mgr, JobState.RUNNING.value)
+    robot.cycle(built)
+    assert wait_for(lambda: mgr.snapshot().cycles_done == 1)
+    # Two cycles the feed never showed, which the program counted itself.
+    with robot._lock:
+        robot.snap.stud_done_tag = 3
+    assert wait_for(lambda: mgr.snapshot().cycles_done == 3), mgr.snapshot().cycles_done
+    robot.feed(0, program_state=0)
+    wait_state(mgr, JobState.COMPLETED.value)
+    mgr.shutdown()
+    record = _finished_record(tmp_path)
+    assert record["status"] == "completed"
+    assert record["controller_cycles"] == 3
+    assert len(record["cycle_times"]) == 3
+
+
+def test_a_short_end_rereads_the_controller_count(tmp_path):
+    robot = FeedLibertyRobot()
+    robot.feed(0)
+    mgr = make_manager(tmp_path, robot)
+    _load(mgr)
+    mgr.start()
+    wait_state(mgr, JobState.RUNNING.value)
+    with robot._lock:
+        robot.snap.stud_done_tag = 2
+    assert wait_for(lambda: mgr.snapshot().cycles_done == 2)
+    # The last cycle lands after the final sample: only the end read sees it.
+    with robot._lock:
+        robot.stud_tags = (3, 0)
+    robot.feed(0, program_state=0)
+    wait_state(mgr, JobState.COMPLETED.value)
+    assert mgr.snapshot().error is None
+    mgr.shutdown()
+
+
+def test_without_the_counter_a_short_run_still_stops(tmp_path):
+    robot = FeedLibertyRobot()
+    robot.fail = {"reset_stud_progress"}
+    robot.feed(0)
+    mgr = make_manager(tmp_path, robot)
+    _load(mgr)
+    mgr.start()
+    wait_state(mgr, JobState.RUNNING.value)
+    # Left over from an earlier run: never read as this one's count.
+    with robot._lock:
+        robot.snap.stud_done_tag = 3
+    time.sleep(0.6)
+    assert mgr.snapshot().cycles_done == 0
+    robot.feed(0, program_state=0)
+    wait_state(mgr, JobState.STOPPED.value)
+    assert mgr.snapshot().error == "Program ended after 0 of 3 cycles"
+    mgr.shutdown()
+    assert _finished_record(tmp_path)["controller_cycles"] is None

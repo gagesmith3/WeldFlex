@@ -78,7 +78,8 @@ welder-ready wait and both DI1 stud-on-work checks, **live runs included**. The
 removed switch is archived at the `archive/di-check-ui` tag. That replaced the welder profile
 (`atlas`/`liberty`) and the Liberty "dry-run only" guards, which the owner
 removed deliberately on 2026-09-14. `lua_builder.RunMode` resolves both once and
-`WeldFlex.lua`/`single_shot.lua` publish them verbatim. Don't reintroduce mode
+`WeldFlex.lua`/`single_shot.lua`/`liberty_test.lua` publish them verbatim.
+(Admin's Liberty Test is a separate two-point fire cycle, not that profile.) Don't reintroduce mode
 logic in Lua, a mode saved on a recipe, or behavior keyed on a recipe's name.
 
 What is still missing:

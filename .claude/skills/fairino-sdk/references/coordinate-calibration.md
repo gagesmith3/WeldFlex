@@ -61,7 +61,7 @@ directly, with the same `method`/`refFrame` meaning and return shape as
 ### Which wobj slot to target
 
 **Use `id = 2`.** `programs/feedCycle.lua`, `programs/testCycle.lua`, and
-`programs/libertytest.lua` all set `wobj = 2`, and `feedCycle.lua` explicitly
+`programs/liberty_test.lua` all set `wobj = 2`, and `feedCycle.lua` explicitly
 comments `-- Work Coordinate System: WObjCoord2`. This is the slot every
 production Lua program on the robot already expects — writing a new work
 object to a different slot would silently decouple calibration from what the

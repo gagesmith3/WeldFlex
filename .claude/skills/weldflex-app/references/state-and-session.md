@@ -3,7 +3,7 @@
 Verified against the code 2026-07-28. Earlier revisions of this file documented
 `_run_session`, `_current_job`, `_lbt_session` and a poll-driven cycle loop —
 **all of that is gone**, replaced by `backend/job_manager.py`. If you are reading
-a cached copy that mentions Liberty, it is out of date.
+a cached copy that mentions `_lbt_session`, it is out of date.
 
 ## The pattern: module dict + lock + read-modify-render
 
@@ -250,7 +250,7 @@ doesn't report one): `BuiltProgram.program_line_count` is the caller
 program's own text length, and `CycleTracker(..., program_max_line=...)`
 ignores any sample past it — only a `NewDofile`'d sub-file can report a line
 number beyond the end of the caller's own file. `job_manager._launch()` wires
-`built.program_line_count` through for both `kind`s. Residual risk is
+`built.program_line_count` through for every `kind`. Residual risk is
 negligible and of the same shape already accepted for `loop_start_line`:
 weld.lua's own top-of-file constant declarations (not its function bodies,
 which sit at much higher line numbers) briefly occupy the same low-number

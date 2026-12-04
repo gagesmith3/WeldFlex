@@ -42,6 +42,7 @@ import part_origin
 import base_keepout
 import point_moves
 import liberty_test
+import slack_notify
 import weld_tuning
 import wifi
 from robot_service import STATE_MAP as ROBOT_STATE_MAP, WeldFlexRobotService
@@ -426,6 +427,7 @@ def _on_job_finish(record: dict) -> None:
     `stud_progress` is where the next live run picks up (_stud_progress_from);
     the Load modal prefills its Starting stud from it.
     """
+    slack_notify.notify_liberty_finished(record)
     part_id = record.get("part_id")
     if not part_id:
         return

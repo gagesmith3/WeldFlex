@@ -19,23 +19,25 @@ RECORD = {
 }
 
 
-def test_message_for_a_passed_live_run():
+def test_message_for_a_passed_live_run_is_one_short_line():
     text = slack_notify.liberty_message(RECORD)
-    assert "Liberty test passed" in text
-    assert "100/100 cycles (Live)" in text
-    assert "Ran 1h 05m" in text
-    assert "38.0 / 39.0 / 40.0 s" in text
-    assert "Error" not in text
+    assert text == ":white_check_mark: Liberty test *PASSED* 100/100 (Live)"
 
 
-def test_message_for_a_faulted_dry_run_carries_the_error():
+def test_message_for_a_failed_dry_run_carries_the_error_cut_short():
+    long_error = "Lua upload of liberty_test.lua failed (code -1): " + "x" * 300
     text = slack_notify.liberty_message(
-        {**RECORD, "status": "error", "arm_mode": "dry", "cycles_done": 37,
-         "error": "Controller fault 1/125", "cycle_times": [], "ended_at": None})
-    assert "Liberty test faulted" in text
-    assert "37/100 cycles (Dry)" in text
-    assert "Error: Controller fault 1/125" in text
-    assert "Ran" not in text
+        {**RECORD, "status": "error", "arm_mode": "dry", "cycles_done": 37, "error": long_error})
+    assert text.startswith(":x: Liberty test *FAILED* 37/100 (Dry) — Lua upload")
+    assert "\n" not in text
+    assert len(text) < 140
+
+
+def test_a_stopped_run_says_where_it_stopped():
+    text = slack_notify.liberty_message(
+        {**RECORD, "status": "stopped", "cycles_done": 97,
+         "error": "Program ended after 97 of 100 cycles"})
+    assert text.startswith(":octagonal_sign: Liberty test *STOPPED* 97/100 (Live)")
 
 
 def test_off_without_url_or_token(monkeypatch):
@@ -83,7 +85,7 @@ def test_posts_to_the_bridge_with_token_and_key(monkeypatch):
     assert path == "/internal/slack/notify"
     assert token == "secret"
     assert body["webhook_key"] == "equipment"
-    assert "Liberty test passed" in body["payload"]["text"]
+    assert "PASSED" in body["payload"]["text"]
 
 
 def test_a_refused_or_dead_bridge_never_raises(monkeypatch):

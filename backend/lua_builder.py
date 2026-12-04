@@ -36,6 +36,9 @@ SINGLE_SHOT_TEMPLATE_PATH = TEMPLATE_PATH.parent / SINGLE_SHOT_PROGRAM_NAME
 # liberty_air, N times. See build_liberty_test_lua() and backend/liberty_test.py.
 LIBERTY_TEST_PROGRAM_NAME = "liberty_test.lua"
 LIBERTY_TEST_TEMPLATE_PATH = TEMPLATE_PATH.parent / LIBERTY_TEST_PROGRAM_NAME
+# The sub-file liberty_test.lua calls to write its cycle count (system variable 11).
+LIBERTY_COUNT_PROGRAM_NAME = "liberty_count.lua"
+LIBERTY_COUNT_PATH = TEMPLATE_PATH.parent / LIBERTY_COUNT_PROGRAM_NAME
 # The weld-trigger pulse. The Liberty gun is on the same cable as the normal
 # process, so it gets weld.lua's WELD_PULSE_MS; a test holds the two equal.
 WELD_PULSE_MS = 250
@@ -405,6 +408,11 @@ def decode_stud_tag(value: float | int | None) -> tuple[int, int] | None:
 def weld_line_count() -> int:
     """weld.lua's line count as uploaded. strip_lua_comments keeps the count."""
     return len(strip_lua_comments(WELD_PATH.read_text(encoding="utf-8")).splitlines())
+
+
+def liberty_count_line_count() -> int:
+    """liberty_count.lua's line count as uploaded."""
+    return len(strip_lua_comments(LIBERTY_COUNT_PATH.read_text(encoding="utf-8")).splitlines())
 
 
 def _pad_past_sub_file(out: list[str], indent: str) -> None:
@@ -1004,6 +1012,13 @@ def build_liberty_test_lua(
         raise RuntimeError(
             f"{path.name} markers are out of order: loop_start={loop_start_line} "
             f"cycle_marker={cycle_marker_line} gate={gate_line}"
+        )
+    # While liberty_count.lua runs, the controller reports its line numbers.
+    # Kept below the loop start, none of them can re-arm or bank a cycle.
+    if cycle_counter and liberty_count_line_count() >= loop_start_line:
+        raise RuntimeError(
+            f"{LIBERTY_COUNT_PROGRAM_NAME} has {liberty_count_line_count()} lines; it must "
+            f"stay below {path.name}'s loop start ({loop_start_line})"
         )
 
     return BuiltProgram(

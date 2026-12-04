@@ -96,7 +96,8 @@ def test_marker_lines_bracket_the_cycle():
 def test_program_moves_in_straight_lines_and_has_no_sub_file_or_pcall():
     text = _build().text
     assert "PTP(" not in text
-    assert "NewDofile" not in text
+    # Its only sub-file is the cycle counter, never weld.lua.
+    assert re.findall(r'NewDofile\("([^"]+)"', text) == ["/fruser/liberty_count.lua"]
     assert "pcall" not in text
 
 
@@ -150,7 +151,8 @@ def test_liberty_run_skips_the_ft_check_and_weld_lua(tmp_path):
     mgr.start()
     wait_state(mgr, JobState.RUNNING.value)
     assert "ft_config" not in robot.calls
-    assert robot.uploaded == [LIBERTY_TEST_PROGRAM_NAME]
+    # The counter sub-file first, as weld.lua goes before WeldFlex.lua.
+    assert robot.uploaded == ["liberty_count.lua", LIBERTY_TEST_PROGRAM_NAME]
     mgr.shutdown()
 
 
@@ -432,10 +434,23 @@ def test_cycle_counter_is_off_unless_the_host_turns_it_on():
     built = build_liberty_test_lua(3, run_mode=RunMode("dry", di_check=False), speed=15,
                                    settle_ms=400, after_fire_ms=900, cycle_counter=True)
     assert re.search(r"^CYCLE_COUNTER = 1$", built.text, re.M)
-    # Written once per cycle, after the shot and before the counted wait.
+    # Written once per cycle, after the shot and before the counted wait, by
+    # the sub-file: a system-variable write in the program itself is refused
+    # at the upload check (live, 2026-12-04).
     lines = built.text.splitlines()
     body = "\n".join(lines[built.loop_start_line:built.cycle_marker_line])
-    assert body.index("SetDO(DO_WELD, 1") < body.index("setCyclesDone(cycleIndex)")
+    assert body.index("SetDO(DO_WELD, 1") < body.index('NewDofile("/fruser/liberty_count.lua"')
+    assert "SetSysVar" not in built.text
+
+
+def test_the_counter_sub_file_writes_only_when_called_and_stays_short():
+    from lua_builder import LIBERTY_COUNT_PATH, liberty_count_line_count
+    text = LIBERTY_COUNT_PATH.read_text(encoding="utf-8")
+    code = [l for l in text.splitlines() if l.strip() and not l.strip().startswith("--")]
+    assert code[0].strip() == "if LIBERTY_COUNT_RUN == 1 then"
+    assert "pcall" not in text
+    # Its lines, reported while it runs, must sit below the loop start.
+    assert liberty_count_line_count() < _build().loop_start_line
 
 
 def _finished_record(tmp_path):
@@ -503,3 +518,14 @@ def test_without_the_counter_a_short_run_still_stops(tmp_path):
     assert mgr.snapshot().error == "Program ended after 0 of 3 cycles"
     mgr.shutdown()
     assert _finished_record(tmp_path)["controller_cycles"] is None
+
+
+def test_uncounted_run_uploads_only_the_program(tmp_path):
+    robot = LibertyRobot()
+    robot.fail = {"reset_stud_progress"}
+    mgr = make_manager(tmp_path, robot)
+    _load(mgr)
+    mgr.start()
+    wait_state(mgr, JobState.RUNNING.value)
+    assert robot.uploaded == [LIBERTY_TEST_PROGRAM_NAME]
+    mgr.shutdown()

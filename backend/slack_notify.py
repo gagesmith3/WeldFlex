@@ -19,19 +19,19 @@ import os
 import threading
 import urllib.error
 import urllib.request
-from datetime import datetime
-from statistics import mean
 
 log = logging.getLogger(__name__)
 
 TIMEOUT_S = 8.0
 
 _STATUS_TEXT = {
-    "completed": (":white_check_mark:", "passed"),
-    "stopped": (":octagonal_sign:", "was stopped"),
-    "error": (":x:", "faulted"),
-    "interrupted": (":warning:", "was interrupted"),
+    "completed": (":white_check_mark:", "PASSED"),
+    "stopped": (":octagonal_sign:", "STOPPED"),
+    "error": (":x:", "FAILED"),
+    "interrupted": (":warning:", "INTERRUPTED"),
 }
+# A fault or upload error can run to a few hundred characters; Slack gets the start.
+ERROR_MAX_CHARS = 80
 
 
 def _config() -> tuple[str, str, str] | None:
@@ -43,39 +43,21 @@ def _config() -> tuple[str, str, str] | None:
     return url, token, key
 
 
-def _duration(started: str | None, ended: str | None) -> str | None:
-    try:
-        seconds = (datetime.fromisoformat(ended) - datetime.fromisoformat(started)).total_seconds()
-    except (TypeError, ValueError):
-        return None
-    if seconds < 0:
-        return None
-    minutes, sec = divmod(int(round(seconds)), 60)
-    hours, minutes = divmod(minutes, 60)
-    return f"{hours}h {minutes:02d}m" if hours else f"{minutes}m {sec:02d}s"
-
-
 def liberty_message(record: dict) -> str:
-    """The Slack text for one finished Liberty run record."""
+    """One short line for a finished Liberty run, e.g.
+    ":white_check_mark: Liberty test PASSED 100/100 (Live)"."""
     status = str(record.get("status") or "")
-    emoji, verb = _STATUS_TEXT.get(status, (":grey_question:", f"ended ({status or 'unknown'})"))
+    emoji, word = _STATUS_TEXT.get(status, (":grey_question:", status.upper() or "ENDED"))
     mode = "Live" if record.get("arm_mode") == "live" else "Dry"
     done = int(record.get("cycles_done") or 0)
     target = int(record.get("cycles_target") or 0)
-    lines = [f"{emoji} *Liberty test {verb}*: {done}/{target} cycles ({mode})"]
-
-    details = []
-    duration = _duration(record.get("started_at"), record.get("ended_at"))
-    if duration:
-        details.append(f"Ran {duration}")
-    times = [float(t) for t in record.get("cycle_times") or []]
-    if times:
-        details.append(f"cycle {min(times):.1f} / {mean(times):.1f} / {max(times):.1f} s (min/avg/max)")
-    if details:
-        lines.append(" • ".join(details))
-    if record.get("error"):
-        lines.append(f"Error: {record['error']}")
-    return "\n".join(lines)
+    text = f"{emoji} Liberty test *{word}* {done}/{target} ({mode})"
+    error = str(record.get("error") or "").strip()
+    if error and status != "completed":
+        if len(error) > ERROR_MAX_CHARS:
+            error = error[:ERROR_MAX_CHARS - 1].rstrip() + "…"
+        text += f" — {error}"
+    return text
 
 
 def _post(url: str, token: str, key: str, text: str, run_id: str | None) -> None:

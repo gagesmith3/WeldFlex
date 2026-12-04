@@ -26,20 +26,11 @@ DO_WELD = 0
 -- The controller's own cycle count, in system variable 11: the number of
 -- cycles whose shot is done. The host reads it, because the status feed shows
 -- a program line for only about a frame and the line tracker misses a few
--- cycles in a hundred (live, 2026-12-04: 97 of 100). The builder sets
--- CYCLE_COUNTER = 1 only after the host has zeroed 11 and read it back:
--- writing a variable the controller doesn't have is an error.
+-- cycles in a hundred (live, 2026-12-04: 97 of 100). liberty_count.lua does
+-- the write: one here is refused at the upload check. The builder sets
+-- CYCLE_COUNTER = 1 only after the host has zeroed 11 and read it back, and
+-- uploaded liberty_count.lua.
 CYCLE_COUNTER = 0 --{{CYCLE_COUNTER}}
-SV_CYCLES_DONE = 11
-
-local function setCyclesDone(n)
-    if CYCLE_COUNTER ~= 1 then return end
-    if type(SetSysVarValue) == "function" then
-        SetSysVarValue(SV_CYCLES_DONE, n)
-    elseif type(SetSysVarvalue) == "function" then
-        SetSysVarvalue(SV_CYCLES_DONE, n)
-    end
-end
 
 -- The trigger starts low: a run stopped mid-pulse could have left it high.
 SetDO(DO_WELD, 0, 0, 0)
@@ -67,7 +58,12 @@ for cycleIndex = 1, cycleCount do --{{LOOP_START}}
     else
         print(string.format("[LIBERTY] Cycle %d/%d: dry run, no fire", cycleIndex, cycleCount))
     end
-    setCyclesDone(cycleIndex)
+    if CYCLE_COUNTER == 1 then
+        LIBERTY_CYCLES_DONE = cycleIndex
+        LIBERTY_COUNT_RUN = 1
+        NewDofile("/fruser/liberty_count.lua", 1, 1)
+        DofileEnd()
+    end
 
     -- The cycle counts here, once the shot is done. The status feed reports
     -- each line for only about a frame, so this marker, the lift and the

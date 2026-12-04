@@ -41,6 +41,8 @@ from lua_builder import (
     PROGRAM_NAME,
     WELD_PATH,
     WELD_PROGRAM_NAME,
+    LIBERTY_COUNT_PATH,
+    LIBERTY_COUNT_PROGRAM_NAME,
     RunMode,
     build_liberty_test_lua,
     build_single_shot_lua,
@@ -1083,8 +1085,14 @@ class JobManager:
             weld_tmp_path = os.path.join(tmp_dir, WELD_PROGRAM_NAME)
             try:
                 # Upload weld.lua sub-process first so NewDofile executes the latest code.
-                # The Liberty test calls no sub-file.
-                if kind != "liberty_test":
+                # The Liberty test calls only its counter, and only when counting.
+                if kind == "liberty_test":
+                    if progress_tracking:
+                        count_tmp = os.path.join(tmp_dir, LIBERTY_COUNT_PROGRAM_NAME)
+                        Path(count_tmp).write_text(strip_lua_comments(
+                            LIBERTY_COUNT_PATH.read_text(encoding="utf-8")), encoding="utf-8")
+                        self._robot.upload_program(count_tmp, replace=True)
+                else:
                     weld_text = strip_lua_comments(WELD_PATH.read_text(encoding="utf-8"))
                     Path(weld_tmp_path).write_text(weld_text, encoding="utf-8")
                     self._robot.upload_program(weld_tmp_path, replace=True)

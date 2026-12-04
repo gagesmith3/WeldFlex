@@ -37,6 +37,7 @@ import random
 import socket
 import threading
 import time
+from collections import deque
 from dataclasses import dataclass, field
 from enum import Enum
 from types import MappingProxyType
@@ -196,6 +197,10 @@ class FeedSnapshot:
         return (packed >> (index % 8)) & 1
 
 
+# Program-line changes kept for consumers that sample slower than the feed.
+LINE_EVENTS_MAX = 512
+
+
 @dataclass
 class FeedStats:
     state: str = FeedState.STOPPED.value
@@ -245,6 +250,15 @@ class StatusFeed:
         self._little_endian = True
         self._reader_stats: dict[str, int] = {}
         self._layout_logged = False
+
+        # Every change of the reported program line, seen frame by frame. The
+        # controller reports 0 while a motion or WaitMs runs and the real line
+        # only for about a frame as the program steps onto it, so a consumer
+        # sampling the latest frame every 250 ms misses about half of them
+        # (live, Liberty Test, 2026-12-04). Zeros are not recorded.
+        self._last_line: Any = None
+        self._line_seq = 0
+        self._line_events: deque[tuple[int, int]] = deque(maxlen=LINE_EVENTS_MAX)
 
         # Frame-rate estimate over a sliding window, for the diagnostics panel.
         self._rate_window_start: float | None = None
@@ -319,6 +333,16 @@ class StatusFeed:
                 frame_rate=self._frame_rate,
                 reader=dict(self._reader_stats),
             )
+
+    def line_events_since(self, seq: int | None) -> tuple[int, list[int]]:
+        """The non-zero program lines reported since event `seq`, in order,
+        and the newest event's seq. `None` returns just the seq, as a baseline.
+        Events older than the buffer are dropped silently."""
+        with self._lock:
+            latest = self._line_seq
+            if seq is None:
+                return latest, []
+            return latest, [line for s, line in self._line_events if s > seq]
 
     def is_streaming(self) -> bool:
         with self._lock:
@@ -500,6 +524,12 @@ class StatusFeed:
             )
             self._state = FeedState.STREAMING
             self._frames += 1
+            line = fields.get("prog_cur_line")
+            if line != self._last_line:
+                self._last_line = line
+                if isinstance(line, int) and line > 0:
+                    self._line_seq += 1
+                    self._line_events.append((self._line_seq, line))
             self._data_len = parsed.get("_data_len")
             self._reader_stats = reader.stats.as_dict()
 

@@ -324,3 +324,27 @@ def test_undecodable_frames_publish_nothing_at_all(stub):
     finally:
         client.stop()
         server.stop()
+
+
+# --- program-line events ----------------------------------------------------
+
+
+def _publish_lines(feed: StatusFeed, lines) -> None:
+    from types import SimpleNamespace
+    reader = SimpleNamespace(stats=SimpleNamespace(as_dict=dict))
+    for line in lines:
+        feed._publish({"prog_cur_line": line}, feed._gen, True, reader)
+
+
+def test_line_events_keep_every_nonzero_change_in_order():
+    """The controller reports 0 through each Lin/WaitMs and the real line for
+    about a frame (live, 2026-12-04), so every change is kept, not sampled."""
+    feed = StatusFeed()
+    base, none = feed.line_events_since(None)
+    assert none == []
+    _publish_lines(feed, [0, 40, 40, 0, 41, 0, 55, 0, 57, 57, 0, 40])
+    latest, lines = feed.line_events_since(base)
+    assert lines == [40, 41, 55, 57, 40]
+    assert feed.line_events_since(latest) == (latest, [])
+    _publish_lines(feed, [0, 41])
+    assert feed.line_events_since(latest)[1] == [41]

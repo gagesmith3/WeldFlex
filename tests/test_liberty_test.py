@@ -7,6 +7,7 @@ route tests swap `job` for a recorder, as test_app_run_modes does.
 import importlib
 import json
 import re
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -21,7 +22,7 @@ from lua_builder import (
     build_liberty_test_lua,
 )
 from robot_service import WeldFlexRobotService
-from test_job_manager import FakeRobot, make_manager, wait_state
+from test_job_manager import FakeRobot, make_manager, wait_for, wait_state
 
 SETTINGS = {"speed": 10, "settle_ms": 500, "after_fire_ms": 1000}
 
@@ -359,3 +360,61 @@ def test_points_check_skips_the_robot_while_a_job_runs(lib_app, monkeypatch):
     response = lib_app.client.get("/ui/liberty/points")
     assert b"not checked" in response.data
     assert calls == []
+
+
+# ---------------- cycle counting from the feed's line events ----------------
+
+class FeedLibertyRobot(LibertyRobot):
+    """The feed as it behaved live: the sampled line is 0 nearly all the time,
+    and only the frame-by-frame line events show the program stepping."""
+
+    def __init__(self):
+        super().__init__()
+        self.events: list[tuple[int, int]] = []
+
+    def snapshot(self):
+        with self._lock:
+            return SimpleNamespace(**vars(self.snap), telemetry_source="8083")
+
+    def feed_line_events_since(self, seq):
+        with self._lock:
+            latest = self.events[-1][0] if self.events else 0
+            if seq is None:
+                return latest, []
+            return latest, [line for s, line in self.events if s > seq]
+
+    def cycle(self, built):
+        with self._lock:
+            for line in (built.loop_start_line + 1, built.loop_start_line + 2,
+                         built.cycle_marker_line - 2, built.cycle_marker_line):
+                self.events.append((len(self.events) + 1, line))
+
+
+def test_liberty_counts_every_cycle_from_line_events(tmp_path):
+    robot = FeedLibertyRobot()
+    robot.feed(0)
+    built = _build(cycles=3)
+    mgr = make_manager(tmp_path, robot)
+    _load(mgr)
+    mgr.start()
+    wait_state(mgr, JobState.RUNNING.value)
+    for n in (1, 2, 3):
+        robot.cycle(built)
+        assert wait_for(lambda: mgr.snapshot().cycles_done == n), mgr.snapshot().cycles_done
+    robot.feed(0, program_state=0)
+    wait_state(mgr, JobState.COMPLETED.value)
+    assert mgr.snapshot().error is None
+    mgr.shutdown()
+
+
+def test_liberty_ignores_line_events_from_before_the_run(tmp_path):
+    robot = FeedLibertyRobot()
+    robot.feed(0)
+    robot.cycle(_build(cycles=3))  # a previous program's lines
+    mgr = make_manager(tmp_path, robot)
+    _load(mgr)
+    mgr.start()
+    wait_state(mgr, JobState.RUNNING.value)
+    time.sleep(0.6)
+    assert mgr.snapshot().cycles_done == 0
+    mgr.shutdown()

@@ -632,6 +632,10 @@ class RobotLink:
     def feed_stats(self) -> dict[str, Any]:
         return self._feed.stats().as_dict()
 
+    def feed_line_events_since(self, seq: int | None) -> tuple[int, list[int]]:
+        """Program-line changes from the port-8083 feed; see StatusFeed."""
+        return self._feed.line_events_since(seq)
+
     def thread_report(self) -> dict[str, Any]:
         """Live thread census — the only way to see a thread leak in the field."""
         names = sorted(t.name for t in threading.enumerate())

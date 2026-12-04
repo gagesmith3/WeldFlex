@@ -425,6 +425,10 @@ class WeldFlexRobotService:
         """Connection and frame-integrity counters for the diagnostics page."""
         return self._link.feed_stats()
 
+    def feed_line_events_since(self, seq: int | None) -> tuple[int, list[int]]:
+        """Every non-zero program line the 8083 feed saw since event `seq`."""
+        return self._link.feed_line_events_since(seq)
+
     def get_universal_state(self) -> UniversalRobotState:
         """Consolidated, authoritative single source of truth for all robot state and telemetry."""
         snap = self.snapshot()

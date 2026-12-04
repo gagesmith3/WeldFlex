@@ -402,8 +402,9 @@ class _Session:
     corner_ref: CornerRef = ZERO_REF
     # Liberty Test runs only: speed, settle_ms and after_fire_ms.
     liberty: dict | None = None
-    # Last reported program line, for the Liberty line log below.
-    logged_line: Any = None
+    # Liberty runs count cycles from the feed's frame-by-frame line changes;
+    # this is the last event consumed (see `_liberty_lines_locked`).
+    line_event_seq: int | None = None
     started_at: str | None = None
     started_ts: float | None = None
     ended_at: str | None = None
@@ -1081,6 +1082,8 @@ class JobManager:
                     pass
 
             self._robot.start_job_telemetry()
+            # Baseline before the program starts, so its first lines are kept.
+            line_baseline = self._feed_line_events(None)[0] if kind == "liberty_test" else None
             self._robot.run_program(uploaded)
 
             with self._lock:
@@ -1096,6 +1099,7 @@ class JobManager:
                     built.loop_start_line, built.cycle_marker_line, cycles,
                     program_max_line=built.program_line_count,
                 )
+                sess.line_event_seq = line_baseline
                 sess.state = JobState.RUNNING.value
                 sess.launched_ts = time.time()
                 sess.cycle_start_ts = time.time()
@@ -1220,16 +1224,9 @@ class JobManager:
                          sess.cycles_done, sess.cycles_target, sess.run_id)
                 events.append(("gated", {"error": None, "held_by": "program"}))
             else:
-                line = getattr(snap, "current_line", None)
-                if sess.kind == "liberty_test" and line != sess.logged_line:
-                    # Diagnostic: which lines the controller reports through a
-                    # Liberty cycle. The tracker missed every other cycle live on
-                    # 2026-12-04 and the reported line sequence is not known.
-                    sess.logged_line = line
-                    log.info("liberty line %s state=%s src=%s run_id=%s", line, program_state,
-                             getattr(snap, "telemetry_source", None), sess.run_id)
-                banked = sess.tracker.observe(line, getattr(snap, "line_edge_seq", None))
-                if banked:
+                for line, edge_seq in self._tracker_samples_locked(sess, snap):
+                    if not sess.tracker.observe(line, edge_seq):
+                        continue
                     now = time.time()
                     if sess.cycle_start_ts:
                         sess.cycle_times.append(round(now - sess.cycle_start_ts, 2))
@@ -1286,6 +1283,38 @@ class JobManager:
             return ("finish", JobState.ERROR.value, "Program never reported running")
 
         return None
+
+    def _feed_line_events(self, seq: int | None) -> tuple[int | None, list[int]]:
+        fn = getattr(self._robot, "feed_line_events_since", None)
+        if fn is None:
+            return None, []
+        try:
+            return fn(seq)
+        except Exception:  # noqa: BLE001 - observation only
+            log.exception("feed line events unreadable")
+            return seq, []
+
+    def _tracker_samples_locked(self, sess: _Session, snap: Any) -> list[tuple[Any, Any]]:
+        """The (line, edge_seq) samples to feed the cycle tracker this tick.
+
+        Part and Single Shot runs feed the one line in this tick's snapshot,
+        as they always have. A Liberty run replays every non-zero line the
+        8083 feed saw since the last tick: its program spends nearly all its
+        time in `Lin`/`WaitMs`, during which the controller reports line 0, and
+        the 250 ms sample missed the re-arm on every other cycle (live,
+        2026-12-04). Without a streaming feed it falls back to the sample.
+        """
+        line = getattr(snap, "current_line", None)
+        sample = [(line, getattr(snap, "line_edge_seq", None))]
+        if sess.kind != "liberty_test" or sess.line_event_seq is None:
+            return sample
+        latest, lines = self._feed_line_events(sess.line_event_seq)
+        if latest is None:
+            return sample
+        sess.line_event_seq = latest
+        if getattr(snap, "telemetry_source", None) != "8083":
+            return sample
+        return [(event, None) for event in lines]
 
     @staticmethod
     def _sample_progress_locked(sess: _Session, snap: Any) -> None:

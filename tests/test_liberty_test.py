@@ -57,9 +57,10 @@ def test_a_bad_saved_value_falls_back_to_its_default(tmp_path):
 
 # ---------------- program build ----------------
 
-def _build(arm_mode="dry", cycles=3):
+def _build(arm_mode="dry", cycles=3, cycle_counter=False):
     return build_liberty_test_lua(cycles, run_mode=RunMode(arm_mode, di_check=False),
-                                  speed=15, settle_ms=400, after_fire_ms=900)
+                                  speed=15, settle_ms=400, after_fire_ms=900,
+                                  cycle_counter=cycle_counter)
 
 
 def test_build_fills_every_marker():
@@ -96,8 +97,11 @@ def test_marker_lines_bracket_the_cycle():
 def test_program_moves_in_straight_lines_and_has_no_sub_file_or_pcall():
     text = _build().text
     assert "PTP(" not in text
-    # Its only sub-file is the cycle counter, never weld.lua.
-    assert re.findall(r'NewDofile\("([^"]+)"', text) == ["/fruser/liberty_count.lua"]
+    # No sub-file unless the counter is on, and then only the counter.
+    assert "NewDofile" not in text
+    counted = build_liberty_test_lua(3, run_mode=RunMode("dry", di_check=False), speed=15,
+                                     settle_ms=400, after_fire_ms=900, cycle_counter=True).text
+    assert re.findall(r'NewDofile\("([^"]+)"', counted) == ["/fruser/liberty_count.lua"]
     assert "pcall" not in text
 
 
@@ -400,7 +404,7 @@ class FeedLibertyRobot(LibertyRobot):
 def test_liberty_counts_every_cycle_from_line_events(tmp_path):
     robot = FeedLibertyRobot()
     robot.feed(0)
-    built = _build(cycles=3)
+    built = _build(cycles=3, cycle_counter=True)  # as the manager builds it
     mgr = make_manager(tmp_path, robot)
     _load(mgr)
     mgr.start()
@@ -447,7 +451,11 @@ def test_the_counter_sub_file_writes_only_when_called_and_stays_short():
     from lua_builder import LIBERTY_COUNT_PATH, liberty_count_line_count
     text = LIBERTY_COUNT_PATH.read_text(encoding="utf-8")
     code = [l for l in text.splitlines() if l.strip() and not l.strip().startswith("--")]
-    assert code[0].strip() == "if LIBERTY_COUNT_RUN == 1 then"
+    # Every write sits behind the caller's switch.
+    assert code[code.index("if LIBERTY_COUNT_RUN == 1 then") + 2].strip() == "if setter ~= nil then"
+    # The upload check refuses a SetSysVarValue called by name (live,
+    # 2026-12-04), so the setter is only ever looked up, as weld.lua does.
+    assert not re.search(r"SetSysVar[Vv]alue\s*\(", text)
     assert "pcall" not in text
     # Its lines, reported while it runs, must sit below the loop start.
     assert liberty_count_line_count() < _build().loop_start_line
@@ -461,7 +469,7 @@ def _finished_record(tmp_path):
 def test_controller_count_fills_cycles_the_line_tracker_missed(tmp_path):
     robot = FeedLibertyRobot()
     robot.feed(0)
-    built = _build(cycles=3)
+    built = _build(cycles=3, cycle_counter=True)  # as the manager builds it
     mgr = make_manager(tmp_path, robot)
     _load(mgr)
     mgr.start()
@@ -528,4 +536,26 @@ def test_uncounted_run_uploads_only_the_program(tmp_path):
     mgr.start()
     wait_state(mgr, JobState.RUNNING.value)
     assert robot.uploaded == [LIBERTY_TEST_PROGRAM_NAME]
+    mgr.shutdown()
+
+
+def test_a_refused_counter_file_runs_the_test_uncounted(tmp_path):
+    robot = LibertyRobot()
+    real_upload = robot.upload_program
+
+    def upload(path, replace=False):
+        if path.replace("\\", "/").endswith("/liberty_count.lua"):
+            raise RuntimeError("controller refused liberty_count.lua")
+        return real_upload(path, replace)
+
+    robot.upload_program = upload
+    mgr = make_manager(tmp_path, robot)
+    _load(mgr)
+    mgr.start()
+    wait_state(mgr, JobState.RUNNING.value)
+    assert robot.uploaded == [LIBERTY_TEST_PROGRAM_NAME]
+    with robot._lock:
+        robot.snap.stud_done_tag = 3
+    time.sleep(0.6)
+    assert mgr.snapshot().cycles_done == 0  # the uncounted program never writes 11
     mgr.shutdown()

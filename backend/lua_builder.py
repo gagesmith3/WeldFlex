@@ -982,6 +982,19 @@ def build_liberty_test_lua(
         elif "--{{CYCLE_COUNTER}}" in line:
             out.append(f"{indent}CYCLE_COUNTER = {1 if cycle_counter else 0}")
             seen.add("CYCLE_COUNTER")
+        elif "--{{COUNT_CALL}}" in line:
+            # Off, the program names no sub-file at all, so nothing about the
+            # counter can get it refused at the upload check.
+            if cycle_counter:
+                out.extend([
+                    f"{indent}LIBERTY_CYCLES_DONE = cycleIndex",
+                    f"{indent}LIBERTY_COUNT_RUN = 1",
+                    f'{indent}NewDofile("/fruser/{LIBERTY_COUNT_PROGRAM_NAME}", 1, 1)',
+                    f"{indent}DofileEnd()",
+                ])
+            else:
+                out.append(f"{indent}-- cycle counter off")
+            seen.add("COUNT_CALL")
         elif "--{{GATE}}" in line:
             gate_line = len(out) + 1
             out.extend(_gate_rows(gate_mode, indent, default_gate_di(), default_gate_timeout_ms()))
@@ -995,7 +1008,7 @@ def build_liberty_test_lua(
             out.append(line)
 
     required = ("CYCLE_COUNT", "BOUNDARY_MS", "RUN_MODE", "SPEED",
-                "SETTLE_MS", "AFTER_FIRE_MS", "PULSE_MS", "CYCLE_COUNTER")
+                "SETTLE_MS", "AFTER_FIRE_MS", "PULSE_MS", "CYCLE_COUNTER", "COUNT_CALL")
     missing = [f"--{{{{{name}}}}}" for name in required if name not in seen]
     missing += [
         name

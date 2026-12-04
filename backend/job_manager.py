@@ -1091,7 +1091,22 @@ class JobManager:
                         count_tmp = os.path.join(tmp_dir, LIBERTY_COUNT_PROGRAM_NAME)
                         Path(count_tmp).write_text(strip_lua_comments(
                             LIBERTY_COUNT_PATH.read_text(encoding="utf-8")), encoding="utf-8")
-                        self._robot.upload_program(count_tmp, replace=True)
+                        try:
+                            self._robot.upload_program(count_tmp, replace=True)
+                        except Exception as exc:  # noqa: BLE001 - the run goes ahead uncounted
+                            # The counter is an extra: a refused counter file
+                            # must never stop the test itself (2026-12-04).
+                            log.warning("liberty counter refused run_id=%s: %s", run_id, exc)
+                            self._event(run_id, "stud_progress_unavailable", {"error": str(exc)})
+                            progress_tracking = False
+                            built = build_liberty_test_lua(
+                                cycles,
+                                run_mode=run_mode,
+                                speed=liberty["speed"],
+                                settle_ms=liberty["settle_ms"],
+                                after_fire_ms=liberty["after_fire_ms"],
+                            )
+                            tmp_path = os.path.join(tmp_dir, built.program_name)
                 else:
                     weld_text = strip_lua_comments(WELD_PATH.read_text(encoding="utf-8"))
                     Path(weld_tmp_path).write_text(weld_text, encoding="utf-8")

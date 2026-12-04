@@ -58,12 +58,7 @@ for cycleIndex = 1, cycleCount do --{{LOOP_START}}
     else
         print(string.format("[LIBERTY] Cycle %d/%d: dry run, no fire", cycleIndex, cycleCount))
     end
-    if CYCLE_COUNTER == 1 then
-        LIBERTY_CYCLES_DONE = cycleIndex
-        LIBERTY_COUNT_RUN = 1
-        NewDofile("/fruser/liberty_count.lua", 1, 1)
-        DofileEnd()
-    end
+    --{{COUNT_CALL}}
 
     -- The cycle counts here, once the shot is done. The status feed reports
     -- each line for only about a frame, so this marker, the lift and the

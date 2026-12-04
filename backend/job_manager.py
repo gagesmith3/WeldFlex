@@ -73,6 +73,12 @@ JOB_KINDS = ("part", "single_shot", "liberty_test")
 # The Liberty Test moves between these two taught points (liberty_test.py).
 LIBERTY_POINTS = ("liberty_air", "liberty_ground")
 LIBERTY_TOOL_WOBJ = (2, 2)
+# The weld trigger the Liberty gun is wired to (weld.lua's DO_WELD).
+LIBERTY_TRIGGER_DO = 0
+# How close the head must be to liberty_air before a Liberty test starts. The
+# program's first move is a straight Lin to it from wherever the head is.
+LIBERTY_START_TOL_MM = 5.0
+LIBERTY_START_TOL_DEG = 2.0
 
 MONITOR_INTERVAL_S = 0.25
 # A program can still read "stopped" for a moment after ProgramRun returns, so
@@ -638,9 +644,17 @@ class JobManager:
     def pause(self) -> JobSnapshot:
         if not self._has_active_job():
             return self._program_command("pause", "running", self._robot.pause_program)
-        return self._command(
+        snap = self._command(
             "pause", (JobState.RUNNING.value,), JobState.PAUSED.value, self._robot.pause_program
         )
+        with self._lock:
+            sess = self._session
+            liberty_run = sess is not None and sess.kind == "liberty_test"
+            run_id = sess.run_id if sess else None
+        if liberty_run:
+            # A pause inside the fire pulse would hold the trigger high.
+            self._release_liberty_trigger(run_id)
+        return snap
 
     def resume(self) -> JobSnapshot:
         if not self._has_active_job():
@@ -787,10 +801,14 @@ class JobManager:
         return list(reversed(self._read_history()))[:limit]
 
     def today_stats(self) -> tuple[int, int]:
-        """(cycles attempted, cycles completed) across runs started today."""
+        """(cycles attempted, cycles completed) across part runs started today."""
         today = datetime.now().strftime("%Y-%m-%d")
         attempted = completed = 0
         for entry in self._read_history():
+            # Production only: a 100-cycle Liberty test or a single shot isn't
+            # a part run. Records from before kinds existed were all parts.
+            if (entry.get("kind") or "part") != "part":
+                continue
             if str(entry.get("started_at") or "").startswith(today):
                 attempted += int(entry.get("cycles_target", 0) or 0)
                 completed += int(entry.get("cycles_done", 0) or 0)
@@ -899,8 +917,18 @@ class JobManager:
             )
         return ft_sensor_num
 
+    def _release_liberty_trigger(self, run_id: str | None) -> None:
+        """Drive the Liberty trigger low. Best effort: logged, never raised."""
+        try:
+            self._robot.set_do_low(LIBERTY_TRIGGER_DO)
+        except Exception as exc:  # noqa: BLE001 - recorded, the caller carries on
+            log.warning("couldn't drive DO%d low run_id=%s: %s", LIBERTY_TRIGGER_DO, run_id, exc)
+            if run_id:
+                self._event(run_id, "trigger_release_failed", {"error": str(exc)})
+
     def _check_liberty_ready(self) -> None:
-        """Refuse a Liberty test unless tool 2 / wobj 2 are active and both points read back."""
+        """Refuse a Liberty test unless tool 2 / wobj 2 are active, both points
+        read back, and the head is already at liberty_air."""
         try:
             tool_wobj = tuple(self._robot.active_tool_wobj())
         except Exception as exc:  # noqa: BLE001
@@ -910,6 +938,7 @@ class JobManager:
                 f"The controller has tool {tool_wobj[0]} / wobj {tool_wobj[1]} active; the Liberty "
                 f"test needs tool {LIBERTY_TOOL_WOBJ[0]} / wobj {LIBERTY_TOOL_WOBJ[1]}"
             )
+        poses = {}
         for name in LIBERTY_POINTS:
             try:
                 pose = self._robot.teach_point_pose(name)
@@ -917,6 +946,20 @@ class JobManager:
                 raise JobError(f"{name} isn't taught on the controller: {exc}") from exc
             if not pose or len(pose) < 6:
                 raise JobError(f"{name} isn't taught on the controller")
+            poses[name] = pose
+        try:
+            head = self._robot.jog_pose()
+        except Exception as exc:  # noqa: BLE001
+            raise JobError(f"Couldn't read where the head is: {exc}") from exc
+        air = poses[LIBERTY_POINTS[0]]
+        off_mm = sum((float(head[i]) - float(air[i])) ** 2 for i in range(3)) ** 0.5
+        off_deg = max(abs((float(head[i]) - float(air[i]) + 180.0) % 360.0 - 180.0)
+                      for i in range(3, 6))
+        if off_mm > LIBERTY_START_TOL_MM or off_deg > LIBERTY_START_TOL_DEG:
+            raise JobError(
+                f"The head is {off_mm:.0f} mm / {off_deg:.0f}\u00b0 from {LIBERTY_POINTS[0]}; "
+                "use Move to Air first"
+            )
 
     def _launch(self, run_id: str) -> None:
         """Build → upload → run, on our own thread. Any failure ends the job."""
@@ -931,9 +974,11 @@ class JobManager:
                 sess = self._session
                 if sess is None or sess.run_id != run_id:
                     return
-                sess.search_speed_mms = tuning.search_speed_mms
-                sess.press_gain = tuning.press_gain
                 kind = sess.kind
+                if kind != "liberty_test":
+                    # The Liberty test has no search or press.
+                    sess.search_speed_mms = tuning.search_speed_mms
+                    sess.press_gain = tuning.press_gain
                 studs = list(sess.studs)
                 cycles = sess.cycles_target
                 gate_mode = sess.gate_mode
@@ -1437,6 +1482,10 @@ class JobManager:
             snap = self._snapshot_locked()
 
         self._robot.stop_job_telemetry()
+        if record["kind"] == "liberty_test":
+            # A stop inside the fire pulse leaves the trigger high; nothing
+            # else ever drives it low.
+            self._release_liberty_trigger(run_id)
         log.info("job %s run_id=%s cycles=%d/%d error=%s",
                  status, run_id, record["cycles_done"], record["cycles_target"], error)
         self._event(run_id, status, {"error": error, "cycles_done": record["cycles_done"]})

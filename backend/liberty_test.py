@@ -30,6 +30,10 @@ SETTINGS_PATH = Path(__file__).resolve().parent / "liberty_test.json"
 AIR_POINT = "liberty_air"
 GROUND_POINT = "liberty_ground"
 POINT_NAMES = (AIR_POINT, GROUND_POINT)
+# How far below zerozero (the bed surface) Move to Air accepts the head or a
+# Liberty point, in mm. The Points page refuses anything under -20 mm as a frame
+# mismatch, but the Liberty spot may be on a stand off the bed.
+MIN_Z_REL_MM = float(os.getenv("WELDFLEX_LIBERTY_MIN_Z_MM", "-250"))
 
 # part_id a Liberty run is recorded under. It matches no recipe.
 PART_ID = "__liberty_test__"

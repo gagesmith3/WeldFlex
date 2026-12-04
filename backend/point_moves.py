@@ -81,11 +81,15 @@ def _angle_diff(a: float, b: float) -> float:
     return abs((a - b + 180.0) % 360.0 - 180.0)
 
 
-def plan_move(point: str, mode: str, current_pose, zerozero_pose, point_pose) -> Plan:
+def plan_move(point: str, mode: str, current_pose, zerozero_pose, point_pose,
+              min_z_rel: float = MIN_Z_REL_MM) -> Plan:
     """Plan a move from `current_pose` to the taught point.
 
     All three poses are [x, y, z, rx, ry, rz] in the wobj-2 frame.
-    `zerozero_pose` is the reference every leg is offset from.
+    `zerozero_pose` is the reference every leg is offset from. `min_z_rel` is
+    the lowest the head or the point may read relative to zerozero before the
+    plan is refused as a frame mismatch; points taught off the bed (the
+    Liberty Test's) pass a lower floor.
     """
     if mode not in MODES:
         raise PointMoveError(f"Unknown move mode {mode!r}.")
@@ -94,12 +98,12 @@ def plan_move(point: str, mode: str, current_pose, zerozero_pose, point_pose) ->
     cx, cy, cz = cur[0] - zx, cur[1] - zy, cur[2] - zz
     tx, ty, tz = (float(point_pose[i]) - (zx, zy, zz)[i] for i in range(3))
 
-    if cz < MIN_Z_REL_MM:
+    if cz < min_z_rel:
         raise PointMoveError(
             f"The head reads {cz:.0f} mm below zerozero, which can't be right. "
             "Check that tool 2 / wobj 2 are active and zerozero is taught."
         )
-    if tz < MIN_Z_REL_MM:
+    if tz < min_z_rel:
         raise PointMoveError(
             f"{point} reads {tz:.0f} mm below zerozero. Check how it was taught."
         )

@@ -115,6 +115,17 @@ class LibertyRobot(FakeRobot):
         self._maybe_fail("active_tool_wobj")
         return self.tool_wobj
 
+    head_offset = (0.0, 0.0, 0.0)
+
+    def jog_pose(self):
+        self._maybe_fail("jog_pose")
+        air = self.teach_point_pose("liberty_air")
+        return [air[0] + self.head_offset[0], air[1] + self.head_offset[1],
+                air[2] + self.head_offset[2]] + air[3:]
+
+    def set_do_low(self, channel):
+        self._maybe_fail(f"set_do_low:{channel}")
+
     def upload_program(self, path, replace=False):
         self._maybe_fail("upload_program")
         self.uploaded = getattr(self, "uploaded", []) + [path.replace("\\", "/").rsplit("/", 1)[-1]]
@@ -260,3 +271,91 @@ def test_air_point_is_movable_through_the_points_routes(lib_app):
     assert liberty_test.AIR_POINT in lib_app.module._POINTS_BY_NAME
     # Not on the Points page grid.
     assert all(p["name"] != liberty_test.AIR_POINT for p in lib_app.module.POINTS)
+
+
+def test_liberty_run_refuses_unless_the_head_is_at_air(tmp_path):
+    """The program's first move is a straight Lin to liberty_air from wherever
+    the head is, so a start from anywhere else is refused."""
+    robot = LibertyRobot()
+    robot.head_offset = (0.0, 0.0, 40.0)
+    mgr = make_manager(tmp_path, robot)
+    _load(mgr)
+    mgr.start()
+    wait_state(mgr, JobState.ERROR.value)
+    assert "Move to Air" in mgr.snapshot().error
+    assert "run_program" not in robot.calls
+    mgr.shutdown()
+
+
+def test_stop_and_pause_release_the_trigger(tmp_path):
+    robot = LibertyRobot()
+    mgr = make_manager(tmp_path, robot)
+    _load(mgr)
+    mgr.start()
+    wait_state(mgr, JobState.RUNNING.value)
+    mgr.pause()
+    assert "set_do_low:0" in robot.calls
+    robot.calls.clear()
+    mgr.stop()
+    assert "set_do_low:0" in robot.calls
+    mgr.shutdown()
+
+
+def test_a_failed_trigger_release_does_not_block_the_stop(tmp_path):
+    robot = LibertyRobot(fail={"set_do_low:0"})
+    mgr = make_manager(tmp_path, robot)
+    _load(mgr)
+    mgr.start()
+    wait_state(mgr, JobState.RUNNING.value)
+    assert mgr.stop().state == JobState.STOPPED.value
+    mgr.shutdown()
+
+
+def test_part_runs_never_touch_the_trigger_on_stop(tmp_path):
+    robot = LibertyRobot()
+    mgr = make_manager(tmp_path, robot)
+    mgr.load("p1", "Bracket", [{"x": 1, "y": 2}], cycles=1, arm_mode="dry", gate_mode="none")
+    mgr.start()
+    wait_state(mgr, JobState.RUNNING.value)
+    mgr.stop()
+    assert not any(c.startswith("set_do_low") for c in robot.calls)
+    mgr.shutdown()
+
+
+def test_program_drives_the_trigger_low_before_moving():
+    text = _build().text
+    assert text.index("SetDO(DO_WELD, 0, 0, 0)") < text.index("Lin(liberty_air")
+
+
+def test_liberty_runs_record_no_weld_tuning_and_skip_today_totals(tmp_path):
+    robot = LibertyRobot()
+    mgr = make_manager(tmp_path, robot)
+    _load(mgr)
+    mgr.start()
+    wait_state(mgr, JobState.RUNNING.value)
+    mgr.stop()
+    record = json.loads((tmp_path / "run_history.jsonl").read_text().splitlines()[-1])
+    assert record["search_speed_mms"] is None and record["press_gain"] is None
+    assert mgr.today_stats() == (0, 0)
+    mgr.shutdown()
+
+
+def test_move_to_air_accepts_a_point_below_the_bed():
+    import point_moves
+    zz = [0.0, 0.0, 0.0, 180.0, 0.0, 90.0]
+    air = [300.0, 0.0, -100.0, 180.0, 0.0, 90.0]
+    head = [0.0, 0.0, 50.0, 180.0, 0.0, 90.0]
+    with pytest.raises(point_moves.PointMoveError):
+        point_moves.plan_move("liberty_air", "to", head, zz, air)
+    plan = point_moves.plan_move("liberty_air", "to", head, zz, air,
+                                 min_z_rel=liberty_test.MIN_Z_REL_MM)
+    assert plan.target[2] == -100.0
+
+
+def test_points_check_skips_the_robot_while_a_job_runs(lib_app, monkeypatch):
+    calls = []
+    monkeypatch.setattr(lib_app.module.robot, "teach_point_pose", lambda n: calls.append(n))
+    lib_app.job.snapshot = lambda: SimpleNamespace(active=True)
+    response = lib_app.client.get("/ui/liberty/points")
+    assert b"not checked" in response.data
+    assert calls == []

@@ -1176,6 +1176,15 @@ class WeldFlexRobotService:
             "age_s": None,
         }
 
+    def set_do_low(self, channel: int) -> None:
+        """Drive a control-box DO low. Used to release the weld trigger after a
+        Liberty test stops or pauses, since a program halted mid-pulse leaves
+        it high. One try: it is safe to repeat, but the caller decides that."""
+        ch = int(channel)
+        err, _ = self._unpack(self._call(lambda r: r.SetDO(ch, 0), retries=1))
+        if err != 0:
+            raise RuntimeError(f"SetDO({ch}, 0) failed (code {err})")
+
     def pulse_do(self, channel: int, duration_s: float) -> None:
         """Drive a control-box DO high for `duration_s`, then back low.
 

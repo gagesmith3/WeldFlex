@@ -10,7 +10,7 @@ the wrong signal and still "works".
 |---|---|---|
 | **DI1** | **Stud on work** — continuity through welder → work surface → gun. This is what turns "we touched something" into "the stud is seated". | `weld.lua` `DI_STUD_ON_WORK`; `app.py` `WELD_STUD_DI` |
 | **DI0** | **Ready / caps at charge** — the welder itself is able to fire. Drops after every shot, returns when the bank recovers. | `weld.lua` `DI_WELD_READY`; `app.py` `WELD_READY_DI` |
-| **DO0** | Weld trigger (250 ms pulse) | `weld.lua` `DO_WELD` |
+| **DO0** | Weld trigger (250 ms pulse). Also the Liberty gun's trigger on the Admin Liberty Test (same cable, same pulse) | `weld.lua` `DO_WELD`; `liberty_test.lua` `DO_WELD`; `job_manager.LIBERTY_TRIGGER_DO` drives it low after a Liberty stop/pause |
 | **DO1** | Stud feeder advance (`WELDFLEX_FEED_PULSE_MS` pulse, 250 ms default) | `weld.lua` `DO_FEED`; `app.py` `FEED_DO` for the Single Shot page's manual Feed button |
 
 **DO1 behaves the same on every run** (2026-09-14). `weld.lua` pulses it after

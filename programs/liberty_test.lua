@@ -23,6 +23,10 @@ DO_WELD = 0
 
 --{{CYCLE_COUNT}}
 
+-- The trigger starts low: a run stopped mid-pulse could have left it high.
+SetDO(DO_WELD, 0, 0, 0)
+SPLCSetDO(DO_WELD, 0)
+
 -- Clear any press-time collision thresholds a stopped weld left behind, then
 -- move at the normal collision level, as the Points page does.
 CustomCollisionDetectionEnd()

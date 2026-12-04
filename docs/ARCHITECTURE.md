@@ -152,6 +152,19 @@ Consequences worth knowing:
   builds `programs/single_shot.lua` with `build_single_shot_lua`: one cycle,
   one target from the `"system": "single_shot"` record in `recipes.json`, no
   home moves, and the same `RUN_MODE` marker. `weld.lua` feeds after the shot.
+- **So does the Liberty Test** (Admin → Liberty Test, 2026-12). The Liberty
+  battery welder gun rides on the robot on the normal trigger cable (DO0).
+  `JobManager.load(kind="liberty_test")` builds `programs/liberty_test.lua` with
+  `build_liberty_test_lua`: N cycles of `Lin` from the taught `liberty_air` down
+  to `liberty_ground`, settle, a 250 ms DO0 pulse (live only), wait, `Lin` back
+  up. No `weld.lua`, no F/T check, no DI check (the gun sends nothing back).
+  A start is refused unless tool 2 / wobj 2 are active, both points read back,
+  and the head is within 5 mm / 2° of `liberty_air` (the page's Move to Air,
+  the Points safe move, puts it there). The program drives DO0 low first, and
+  the job manager drives it low again after a Liberty run stops or pauses,
+  since a program halted mid-pulse leaves it high. Settings (speed, settle,
+  after-fire wait, default cycles) are in `backend/liberty_test.json`, not
+  `recipes.json`. Liberty runs are left out of the day's totals.
 - **A stud is stored the way the part is measured, and inlined the way the
   robot needs it.** Each part saves an `origin_corner`, the bed corner it is
   tooled against, and its X/Y run inward from that corner so they are never

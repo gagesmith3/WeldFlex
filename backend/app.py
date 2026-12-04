@@ -1438,7 +1438,10 @@ def _plan_point_move(point_name, mode):
         target = zerozero if point["name"] == "zerozero" else robot.teach_point_pose(point["name"])
     except Exception as exc:
         raise point_moves.PointMoveError(str(exc)) from exc
-    plan = point_moves.plan_move(point["name"], mode, current, zerozero, target)
+    # The Liberty spot may sit off the bed, below zerozero.
+    min_z = (liberty_test.MIN_Z_REL_MM if point["name"] in liberty_test.POINT_NAMES
+             else point_moves.MIN_Z_REL_MM)
+    plan = point_moves.plan_move(point["name"], mode, current, zerozero, target, min_z_rel=min_z)
     _check_base_keepout(plan, point["label"])
     return point, plan
 
@@ -1543,6 +1546,13 @@ def liberty_test_page():
 def ui_liberty_points():
     """Whether both Liberty points read back from the controller. Loaded after
     the page, so an unreachable robot never holds up the page itself."""
+    # Same refusals as every other host read: never queue behind a running
+    # job (XML-RPC is down for a force op) or a link that isn't taking commands.
+    if job.snapshot().active or not robot.get_universal_state().commands_available:
+        rows = [{"name": name, "ok": False, "pose": None,
+                 "error": "not checked while a job runs or the robot isn't taking commands"}
+                for name in liberty_test.POINT_NAMES]
+        return render_template("partials/liberty_points.html", rows=rows)
     rows = []
     for name in liberty_test.POINT_NAMES:
         try:
